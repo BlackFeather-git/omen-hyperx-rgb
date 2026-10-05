@@ -326,6 +326,26 @@ fn main() {
         return;
     }
 
+    // Direct check in user presets (handles both static and animated)
+    let user_all = config::load_all_user_presets();
+    if let Some(val) = user_all.get(&cmd) {
+        match val {
+            config::UserPresetValue::Animated { .. } => {
+                apply_animated_preset(&cmd);
+                return;
+            }
+            config::UserPresetValue::Array(arr) if arr.len() == 4 => {
+                apply_static_colors([arr[0].clone(), arr[1].clone(), arr[2].clone(), arr[3].clone()], &cmd);
+                return;
+            }
+            config::UserPresetValue::Solid(hex) => {
+                apply_static_colors([hex.clone(), hex.clone(), hex.clone(), hex.clone()], &cmd);
+                return;
+            }
+            _ => {}
+        }
+    }
+
     // Direct static preset shortcut: omen-rgb midnight-violet
     let statics = get_all_static_presets();
     if let Some(arr) = statics.get(&cmd) {

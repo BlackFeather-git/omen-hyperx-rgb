@@ -13,6 +13,19 @@ pub struct StaticState {
     pub right: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UserPresetValue {
+    Array(Vec<String>),
+    Solid(String),
+    Animated {
+        #[serde(rename = "type")]
+        anim_type: String,
+        colors: Option<Vec<String>>,
+        speed: Option<f64>,
+    },
+}
+
 pub fn get_config_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join(".config").join("omen-rgb")
@@ -28,6 +41,27 @@ pub fn last_static_file() -> PathBuf {
 
 pub fn pid_file() -> PathBuf {
     get_config_dir().join("anim.pid")
+}
+
+pub fn strip_json_comments(input: &str) -> String {
+    let mut out = String::new();
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if let Some(pos) = line.find("//") {
+            let before = &line[..pos];
+            if before.matches('"').count() % 2 == 0 {
+                out.push_str(before);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 pub fn save_current_static() -> io::Result<()> {
@@ -59,26 +93,31 @@ pub fn restore_last_static() -> bool {
     false
 }
 
-pub fn load_user_presets() -> HashMap<String, [String; 4]> {
+pub fn load_all_user_presets() -> HashMap<String, UserPresetValue> {
     let mut map = HashMap::new();
     let path = presets_file();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(user_map) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&content) {
-                for (name, val) in user_map {
-                    if let Some(arr) = val.as_array() {
-                        if arr.len() == 4 {
-                            let z0 = arr[0].as_str().unwrap_or("000000").to_string();
-                            let z1 = arr[1].as_str().unwrap_or("000000").to_string();
-                            let z2 = arr[2].as_str().unwrap_or("000000").to_string();
-                            let z3 = arr[3].as_str().unwrap_or("000000").to_string();
-                            map.insert(name, [z0, z1, z2, z3]);
-                        }
-                    } else if let Some(hex) = val.as_str() {
-                        map.insert(name, [hex.to_string(), hex.to_string(), hex.to_string(), hex.to_string()]);
-                    }
-                }
+            let clean_json = strip_json_comments(&content);
+            if let Ok(user_map) = serde_json::from_str::<HashMap<String, UserPresetValue>>(&clean_json) {
+                return user_map;
             }
+        }
+    }
+    map
+}
+
+pub fn load_user_static_presets() -> HashMap<String, [String; 4]> {
+    let mut map = HashMap::new();
+    for (name, val) in load_all_user_presets() {
+        match val {
+            UserPresetValue::Array(arr) if arr.len() == 4 => {
+                map.insert(name, [arr[0].clone(), arr[1].clone(), arr[2].clone(), arr[3].clone()]);
+            }
+            UserPresetValue::Solid(hex) => {
+                map.insert(name, [hex.clone(), hex.clone(), hex.clone(), hex]);
+            }
+            _ => {}
         }
     }
     map
@@ -86,12 +125,14 @@ pub fn load_user_presets() -> HashMap<String, [String; 4]> {
 
 pub fn save_user_preset(name: &str) -> io::Result<()> {
     fs::create_dir_all(get_config_dir())?;
-    let mut user_presets: HashMap<String, Vec<String>> = HashMap::new();
     let path = presets_file();
+    let mut raw_map: HashMap<String, serde_json::Value> = HashMap::new();
+
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(existing) = serde_json::from_str(&content) {
-                user_presets = existing;
+            let clean = strip_json_comments(&content);
+            if let Ok(existing) = serde_json::from_str(&clean) {
+                raw_map = existing;
             }
         }
     }
@@ -103,9 +144,9 @@ pub fn save_user_preset(name: &str) -> io::Result<()> {
         zones[2].trim_start_matches('#').to_string(),
         zones[3].trim_start_matches('#').to_string(),
     ];
-    user_presets.insert(name.to_lowercase(), z_vec);
+    raw_map.insert(name.to_lowercase(), serde_json::json!(z_vec));
 
-    let json = serde_json::to_string_pretty(&user_presets)
+    let json = serde_json::to_string_pretty(&raw_map)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     fs::write(path, json)?;
     Ok(())
@@ -119,7 +160,6 @@ pub fn is_anim_running() -> Option<i32> {
     let content = fs::read_to_string(&path).ok()?;
     let pid = content.trim().parse::<i32>().ok()?;
     
-    // Check if process exists using kill(pid, 0) via libc
     let ret = unsafe { libc::kill(pid, 0) };
     if ret == 0 {
         Some(pid)

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use crate::config::load_user_presets;
+use crate::config::load_user_static_presets;
 
 pub struct PresetColors {
     pub wasd: &'static str,
@@ -49,7 +49,7 @@ pub fn get_all_static_presets() -> HashMap<String, [String; 4]> {
             [p.wasd.to_string(), p.left.to_string(), p.center.to_string(), p.right.to_string()],
         );
     }
-    let user = load_user_presets();
+    let user = load_user_static_presets();
     for (k, v) in user {
         map.insert(k, v);
     }
