@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="platform", DRIVERS=="omen-hyperx-rgb", RUN+="/bin/sh -c \"chgrp wheel /sys/devices/platform/omen-hyperx-rgb/* && chmod 0664 /sys/devices/platform/omen-hyperx-rgb/*\""
