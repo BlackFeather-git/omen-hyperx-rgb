@@ -6,31 +6,83 @@ omen-rgb: Surgical 4-Zone RGB Lighting CLI for HP OMEN / HyperX Laptops
 import sys
 import os
 import re
+import json
+import time
+import math
 
 SYSFS_BASE = "/sys/devices/platform/omen-hyperx-rgb"
+USER_CONFIG_DIR = os.path.expanduser("~/.config/omen-rgb")
+USER_PRESETS_FILE = os.path.join(USER_CONFIG_DIR, "presets.json")
 
-PRESETS = {
-    "cyberpunk": {"wasd": "00FFFF", "left": "FF007F", "center": "8B00FF", "right": "FFE600"},
-    "matrix":    {"wasd": "00FF00", "left": "008000", "center": "00FF33", "right": "00CC44"},
-    "fire":      {"wasd": "FFF0A0", "left": "FFCC00", "center": "FF5500", "right": "CC0000"},
-    "ice":       {"wasd": "FFFFFF", "left": "80FFFF", "center": "00BFFF", "right": "0066CC"},
-    "nord":      {"wasd": "88C0D0", "left": "5E81AC", "center": "A3BE8C", "right": "B48EAD"},
-    "dracula":   {"wasd": "FF79C6", "left": "8BE9FD", "center": "BD93F9", "right": "50FA7B"},
-    "white":     {"all": "FFFFFF"},
-    "red":       {"all": "FF0000"},
-    "green":     {"all": "00FF00"},
-    "blue":      {"all": "0000FF"},
-    "cyan":      {"all": "00FFFF"},
-    "magenta":   {"all": "FF00FF"},
-    "yellow":    {"all": "FFFF00"},
-    "off":       {"brightness": "0"},
+BUILTIN_PRESETS = {
+    # Raven's Favorites from Images
+    "midnight-violet": {"wasd": "E0B3FF", "left": "B36BFF", "center": "6A2CFF", "right": "2B0F6B"},
+    "neon-fuchsia":    {"wasd": "FFFFFF", "left": "DB1FFF", "center": "7030EF", "right": "090820"},
+
+    # High-Contrast & Cyber Aesthetics
+    "cyberpunk":       {"wasd": "00FFFF", "left": "FF007F", "center": "8B00FF", "right": "FFE600"},
+    "matrix":          {"wasd": "00FF00", "left": "008000", "center": "00FF33", "right": "00CC44"},
+    "tokyo-night":     {"wasd": "7AA2F7", "left": "BB9AF7", "center": "7DCFFF", "right": "F7768E"},
+    "synthwave":       {"wasd": "FF71CE", "left": "01CDFE", "center": "05FFA1", "right": "B967FF"},
+    "catppuccin":      {"wasd": "F5C2E7", "left": "CBA6F7", "center": "89B4FA", "right": "A6E3A1"},
+    "nord":            {"wasd": "88C0D0", "left": "5E81AC", "center": "A3BE8C", "right": "B48EAD"},
+    "dracula":         {"wasd": "FF79C6", "left": "8BE9FD", "center": "BD93F9", "right": "50FA7B"},
+    "gruvbox":         {"wasd": "FB4934", "left": "FABD2F", "center": "B8BB26", "right": "83A598"},
+
+    # Elemental & Ambiance
+    "fire":            {"wasd": "FFF0A0", "left": "FFCC00", "center": "FF5500", "right": "CC0000"},
+    "ice":             {"wasd": "FFFFFF", "left": "80FFFF", "center": "00BFFF", "right": "0066CC"},
+    "deep-ocean":      {"wasd": "00FFFF", "left": "0080FF", "center": "001A99", "right": "000D4D"},
+    "emerald":         {"wasd": "50FA7B", "left": "00FF88", "center": "00CC66", "right": "006633"},
+    "blood":           {"wasd": "FF0000", "left": "CC0000", "center": "880000", "right": "440000"},
+
+    # Monochromes & Primaries
+    "white":           {"all": "FFFFFF"},
+    "red":             {"all": "FF0000"},
+    "green":           {"all": "00FF00"},
+    "blue":            {"all": "0000FF"},
+    "cyan":            {"all": "00FFFF"},
+    "magenta":         {"all": "FF00FF"},
+    "yellow":          {"all": "FFFF00"},
+    "off":             {"all": "000000"},
 }
+
+def load_user_presets():
+    if os.path.exists(USER_PRESETS_FILE):
+        try:
+            with open(USER_PRESETS_FILE, "r") as f:
+                return json.load(f)
+        except Exception as e:
+            print(f"Warning: Failed to parse {USER_PRESETS_FILE}: {e}", file=sys.stderr)
+    return {}
+
+def get_all_presets():
+    presets = dict(BUILTIN_PRESETS)
+    user_presets = load_user_presets()
+    for name, val in user_presets.items():
+        if isinstance(val, list) and len(val) == 4:
+            presets[name] = {"wasd": val[0], "left": val[1], "center": val[2], "right": val[3]}
+        elif isinstance(val, dict):
+            presets[name] = val
+        elif isinstance(val, str):
+            presets[name] = {"all": val}
+    return presets
 
 def clean_hex(color_str):
     color_str = color_str.strip().lstrip("#")
     if not re.fullmatch(r"[0-9a-fA-F]{6}", color_str):
         raise ValueError(f"Invalid hex color: {color_str}. Expected 6 hex characters (e.g. FF0000).")
     return color_str.upper()
+
+def hex_to_rgb(hex_str):
+    h = clean_hex(hex_str)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+def rgb_to_hex(r, g, b):
+    r = max(0, min(255, int(r)))
+    g = max(0, min(255, int(g)))
+    b = max(0, min(255, int(b)))
+    return f"{r:02X}{g:02X}{b:02X}"
 
 def write_node(node, val):
     path = os.path.join(SYSFS_BASE, node)
@@ -70,14 +122,104 @@ def print_status():
     right = read_node("right")
 
     print("\033[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard ===\033[0m")
-    print(f"  \033[1mBrightness:\033[0m {brightness}%")
-    print(f"  \033[1mZone 0 (WASD):  \033[0m {ansi_box(wasd)} {wasd}")
-    print(f"  \033[1mZone 1 (Left):  \033[0m {ansi_box(left)} {left}")
-    print(f"  \033[1mZone 2 (Center):\033[0m {ansi_box(center)} {center}")
-    print(f"  \033[1mZone 3 (Right): \033[0m {ansi_box(right)} {right}")
+    print(f"  \033[1mHardware Backlight:\033[0m Physical F9 button toggled")
+    print(f"  \033[1mZone 0 (WASD):      \033[0m {ansi_box(wasd)} {wasd}")
+    print(f"  \033[1mZone 1 (Left):      \033[0m {ansi_box(left)} {left}")
+    print(f"  \033[1mZone 2 (Center):    \033[0m {ansi_box(center)} {center}")
+    print(f"  \033[1mZone 3 (Right):     \033[0m {ansi_box(right)} {right}")
+
+def set_preset(name):
+    presets = get_all_presets()
+    if name not in presets:
+        avail = ", ".join(sorted(presets.keys()))
+        print(f"Error: Unknown preset '{name}'.\nAvailable: {avail}", file=sys.stderr)
+        sys.exit(1)
+
+    cfg = presets[name]
+    if "all" in cfg:
+        val = clean_hex(cfg["all"])
+        write_node("all", val)
+    else:
+        for z in ("wasd", "left", "center", "right"):
+            if z in cfg:
+                write_node(z, clean_hex(cfg[z]))
+
+    print(f"✓ Applied preset '{name}'")
+    print_status()
+
+def save_current_as_preset(name):
+    os.makedirs(USER_CONFIG_DIR, exist_ok=True)
+    user_presets = load_user_presets()
+
+    wasd = read_node("wasd").lstrip("#")
+    left = read_node("left").lstrip("#")
+    center = read_node("center").lstrip("#")
+    right = read_node("right").lstrip("#")
+
+    user_presets[name] = [wasd, left, center, right]
+    with open(USER_PRESETS_FILE, "w") as f:
+        json.dump(user_presets, f, indent=2)
+
+    print(f"✓ Saved current keyboard colors as user preset '{name}' in {USER_PRESETS_FILE}")
+
+def run_animation(anim_type, args):
+    print(f"Starting {anim_type} animation (Press Ctrl+C to stop)...")
+    try:
+        if anim_type == "breathe":
+            # Breathe between color1 and color2 (or black)
+            c1_str = args[0] if len(args) > 0 else "6A2CFF"
+            c2_str = args[1] if len(args) > 1 else "000000"
+            r1, g1, b1 = hex_to_rgb(c1_str)
+            r2, g2, b2 = hex_to_rgb(c2_str)
+
+            t = 0.0
+            while True:
+                factor = (math.sin(t) + 1.0) / 2.0  # 0.0 to 1.0
+                r = r2 + (r1 - r2) * factor
+                g = g2 + (g1 - g2) * factor
+                b = b2 + (b1 - b2) * factor
+                write_node("all", rgb_to_hex(r, g, b))
+                t += 0.08
+                time.sleep(0.03)
+
+        elif anim_type == "wave":
+            # Wave across the 4 zones: WASD -> Left -> Center -> Right
+            c1_str = args[0] if len(args) > 0 else "00FFFF"
+            c2_str = args[1] if len(args) > 1 else "6A2CFF"
+            r1, g1, b1 = hex_to_rgb(c1_str)
+            r2, g2, b2 = hex_to_rgb(c2_str)
+
+            t = 0.0
+            while True:
+                for idx, z in enumerate(("wasd", "left", "center", "right")):
+                    phase = t - (idx * 0.8)
+                    factor = (math.sin(phase) + 1.0) / 2.0
+                    r = r2 + (r1 - r2) * factor
+                    g = g2 + (g1 - g2) * factor
+                    b = b2 + (b1 - b2) * factor
+                    write_node(z, rgb_to_hex(r, g, b))
+                t += 0.12
+                time.sleep(0.04)
+
+        elif anim_type == "cycle":
+            # Spectrum color cycle
+            t = 0.0
+            while True:
+                r = (math.sin(t) + 1.0) / 2.0 * 255
+                g = (math.sin(t + 2.094) + 1.0) / 2.0 * 255
+                b = (math.sin(t + 4.188) + 1.0) / 2.0 * 255
+                write_node("all", rgb_to_hex(r, g, b))
+                t += 0.04
+                time.sleep(0.03)
+
+    except KeyboardInterrupt:
+        print("\nStopped animation.")
+        print_status()
 
 def print_help():
-    print("""omen-rgb - Modern HP OMEN 4-Zone RGB Lighting Controller
+    presets = get_all_presets()
+    p_names = ", ".join(sorted(presets.keys()))
+    print(f"""omen-rgb - Modern HP OMEN 4-Zone RGB Lighting Controller
 
 Usage:
   omen-rgb status                   Show current RGB status & colors
@@ -86,19 +228,27 @@ Usage:
   omen-rgb left <hex>               Set Left cluster (Zone 1)
   omen-rgb center <hex>             Set Center cluster (Zone 2)
   omen-rgb right <hex>              Set Right / Numpad (Zone 3)
-  omen-rgb brightness <0-100>       Set lighting brightness level
-  omen-rgb preset <name>            Apply lighting preset
   omen-rgb <z0> <z1> <z2> <z3>      Set all 4 zones in one command
+  omen-rgb preset <name>            Apply lighting preset
+  omen-rgb save <name>              Save current 4-zone state as custom preset
+  omen-rgb animate <breathe|wave|cycle> [colors...]
 
 Available Presets:
-  cyberpunk, matrix, fire, ice, nord, dracula, white, red, green, blue, cyan, magenta, yellow, off
+  {p_names}
+
+Custom Presets:
+  Saved in ~/.config/omen-rgb/presets.json
 
 Examples:
   omen-rgb all 00FFFF
   omen-rgb wasd FF0000
-  omen-rgb 00FFFF 9400D3 FF8C00 00FF00
+  omen-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
+  omen-rgb preset midnight-violet
+  omen-rgb preset neon-fuchsia
   omen-rgb preset cyberpunk
-  omen-rgb brightness 80
+  omen-rgb save my-setup
+  omen-rgb animate breathe 6A2CFF
+  omen-rgb animate wave 00FFFF DB1FFF
 """)
 
 def main():
@@ -121,41 +271,29 @@ def main():
         print(f"✓ Set {cmd} to #{val}")
         return
 
-    if cmd in ("brightness", "b"):
-        if len(sys.argv) < 3:
-            print("Error: Missing brightness level (0-100)", file=sys.stderr)
-            sys.exit(1)
-        val = int(sys.argv[2])
-        if not (0 <= val <= 100):
-            print("Error: Brightness must be 0-100", file=sys.stderr)
-            sys.exit(1)
-        write_node("brightness", val)
-        print(f"✓ Brightness set to {val}%")
-        return
-
     if cmd in ("preset", "profile"):
         if len(sys.argv) < 3:
-            avail = ", ".join(PRESETS.keys())
-            print(f"Error: Missing preset name. Available: {avail}", file=sys.stderr)
+            print("Error: Missing preset name.", file=sys.stderr)
             sys.exit(1)
-        name = sys.argv[2].lower()
-        if name not in PRESETS:
-            avail = ", ".join(PRESETS.keys())
-            print(f"Error: Unknown preset \x27{name}\x27. Available: {avail}", file=sys.stderr)
-            sys.exit(1)
-        cfg = PRESETS[name]
-        if "all" in cfg:
-            write_node("all", cfg["all"])
-        elif "brightness" in cfg:
-            write_node("brightness", cfg["brightness"])
-        else:
-            for z, col in cfg.items():
-                write_node(z, col)
-        print(f"✓ Applied preset \x27{name}\x27")
-        print_status()
+        set_preset(sys.argv[2].lower())
         return
 
-    # Check if 4 colors given directly: omen-rgb 00FFFF 9400D3 FF8C00 00FF00
+    if cmd == "save":
+        if len(sys.argv) < 3:
+            print("Error: Missing preset name to save.", file=sys.stderr)
+            sys.exit(1)
+        save_current_as_preset(sys.argv[2].lower())
+        return
+
+    if cmd == "animate":
+        if len(sys.argv) < 3:
+            print("Usage: omen-rgb animate <breathe|wave|cycle> [colors...]", file=sys.stderr)
+            sys.exit(1)
+        anim_type = sys.argv[2].lower()
+        run_animation(anim_type, sys.argv[3:])
+        return
+
+    # Check if 4 colors given directly: omen-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
     if len(sys.argv) == 5:
         z0 = clean_hex(sys.argv[1])
         z1 = clean_hex(sys.argv[2])
@@ -176,7 +314,13 @@ def main():
         print(f"✓ Set all zones to #{val}")
         return
 
-    print(f"Error: Unknown command \x27{sys.argv[1]}\x27. Run \x27omen-rgb --help\x27 for usage.", file=sys.stderr)
+    # Direct preset shortcut: omen-rgb midnight-violet
+    all_presets = get_all_presets()
+    if cmd in all_presets:
+        set_preset(cmd)
+        return
+
+    print(f"Error: Unknown command or preset \x27{sys.argv[1]}\x27. Run \x27omen-rgb --help\x27 for usage.", file=sys.stderr)
     sys.exit(1)
 
 if __name__ == "__main__":
