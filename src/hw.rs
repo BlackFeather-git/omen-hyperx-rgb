@@ -1,5 +1,5 @@
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub const SYSFS_BASE: &str = "/sys/devices/platform/omen-hyperx-rgb";
@@ -20,9 +20,7 @@ pub fn write_node(node: &str, val: &str) -> io::Result<()> {
             format!("Driver node {} does not exist. Is omen_hyperx_rgb loaded?", path.display()),
         ));
     }
-    let mut file = OpenOptions::new().write(true).truncate(true).open(&path)?;
-    writeln!(file, "{}", val.trim())?;
-    Ok(())
+    fs::write(&path, format!("{}\n", val.trim()))
 }
 
 pub fn read_node(node: &str) -> io::Result<String> {

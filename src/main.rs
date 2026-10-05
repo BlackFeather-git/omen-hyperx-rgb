@@ -3,6 +3,7 @@ mod cava;
 mod color;
 mod config;
 mod hw;
+mod power;
 mod presets;
 
 use std::env;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 use anim::ANIM_PRESETS;
 use color::Color;
-use config::{is_anim_running, restore_last_static, save_user_preset, stop_animation};
+use config::{is_anim_running, restore_last_static, save_current_static, save_user_preset, stop_animation};
 use hw::{is_driver_loaded, read_all_zones, set_4zones, write_node};
 use presets::get_all_static_presets;
 
@@ -42,8 +43,12 @@ fn print_status() {
     let c2 = Color::from_hex(&zones[2]).unwrap_or(Color::new(0, 0, 0));
     let c3 = Color::from_hex(&zones[3]).unwrap_or(Color::new(0, 0, 0));
 
+    let ac = if power::is_ac_online() { "AC Connected (⚡)" } else { "Battery (🔋)" };
+    let bat = power::get_battery_capacity();
+
     println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v2.0) ===\x1b[0m");
     println!("  \x1b[1mAnimation / Mode:   \x1b[0m {}", anim_status);
+    println!("  \x1b[1mPower Status:       \x1b[0m {} - {}%", ac, bat);
     println!("  \x1b[1mHardware Backlight: \x1b[0m Physical F9 button toggled");
     println!("  \x1b[1mZone 0 (WASD):      \x1b[0m {} {}", c0.to_ansi_block(), c0);
     println!("  \x1b[1mZone 1 (Left):      \x1b[0m {} {}", c1.to_ansi_block(), c1);
@@ -62,23 +67,25 @@ fn print_help() {
         r#"omen-rgb 2.0 (Rust) - Blazing Fast HP OMEN 4-Zone RGB Controller
 
 Usage:
-  omen-rgb status                   Show current RGB status & colors
+  omen-rgb status                   Show current RGB status, battery & power info
+  omen-rgb restore                  Instantly restore last saved static state (< 1ms)
   omen-rgb all <hex>                Set all zones to <hex> color
   omen-rgb wasd <hex>               Set WASD keys (Zone 0)
   omen-rgb left <hex>               Set Left cluster (Zone 1)
   omen-rgb center <hex>             Set Center cluster (Zone 2)
   omen-rgb right <hex>              Set Right / Numpad (Zone 3)
-  omen-rgb <z0> <z1> <z2> <z3>      Set all 4 zones in one command
+  omen-rgb <z0> <z1> <z2> <z3>      Set all 4 zones directly
+  omen-rgb theme <z0> <z1> <z2> <z3> Set 4 zones with LED Vibrancy Boost (Matugen)
   omen-rgb preset <name>            Apply static lighting preset
   omen-rgb save <name>              Save current 4-zone state as custom preset
 
-Animations & Visualizers (Run in background automatically):
+Animations & Daemons:
   omen-rgb animate <preset>         Run animated preset in background
   omen-rgb animate stop             Stop active animation & restore static colors
-  omen-rgb animate breathe <c1> [c2] Custom breathing animation
-  omen-rgb animate wave <c1> [c2]   Custom wave animation
-  omen-rgb cava                     Real-time CAVA Audio Visualizer mode!
+  omen-rgb cava                     Real-time CAVA Audio Visualizer mode (All 4 zones)
   omen-rgb cava stop                Stop audio visualizer
+  omen-rgb monitor                  Start Power/Battery & Charger Monitor in background
+  omen-rgb monitor stop             Stop power monitor
 
 Static Presets:
   {}
@@ -88,11 +95,9 @@ Animated Presets:
 
 Examples:
   omen-rgb midnight-violet
-  omen-rgb neon-fuchsia
-  omen-rgb animate violet-wave
-  omen-rgb animate breathe-violet
   omen-rgb cava
-  omen-rgb animate stop
+  omen-rgb monitor
+  omen-rgb theme 58A4FF B36BFF 6A2CFF 2B0F6B
 "#,
         s_str, a_str
     );
@@ -106,6 +111,7 @@ fn set_static_preset(name: &str) {
             eprintln!("Error applying preset: {}", e);
             process::exit(1);
         }
+        let _ = save_current_static();
         println!("✓ Applied preset '{}'", name);
         print_status();
     } else {
@@ -129,6 +135,51 @@ fn main() {
         return;
     }
 
+    if cmd == "restore" {
+        if restore_last_static() {
+            println!("✓ Restored static RGB state.");
+        } else {
+            // Default to midnight-violet if no previous state
+            let _ = set_4zones("E0B3FF", "B36BFF", "6A2CFF", "2B0F6B");
+            println!("✓ Restored default midnight-violet RGB state.");
+        }
+        return;
+    }
+
+    if cmd == "theme" {
+        if args.len() < 6 {
+            eprintln!("Usage: omen-rgb theme <wasd_hex> <left_hex> <center_hex> <right_hex>");
+            process::exit(1);
+        }
+        stop_animation();
+        let raw_c = [
+            Color::from_hex(&args[2]).unwrap_or(Color::new(255, 255, 255)),
+            Color::from_hex(&args[3]).unwrap_or(Color::new(180, 100, 255)),
+            Color::from_hex(&args[4]).unwrap_or(Color::new(100, 40, 255)),
+            Color::from_hex(&args[5]).unwrap_or(Color::new(40, 15, 100)),
+        ];
+
+        // Apply LED Vibrancy Boost: pushes saturation >= 85% & locks lightness to 45%..60%
+        let boosted: Vec<Color> = raw_c.iter().map(|c| c.boost_vibrancy()).collect();
+
+        if let Err(e) = set_4zones(
+            &boosted[0].to_hex(),
+            &boosted[1].to_hex(),
+            &boosted[2].to_hex(),
+            &boosted[3].to_hex(),
+        ) {
+            eprintln!("Error applying theme: {}", e);
+            process::exit(1);
+        }
+        let _ = save_current_static();
+        println!("✓ Applied Matugen Theme with LED Vibrancy Boost:");
+        println!("  WASD:   {} -> {} {}", raw_c[0].to_ansi_block(), boosted[0].to_ansi_block(), boosted[0]);
+        println!("  Left:   {} -> {} {}", raw_c[1].to_ansi_block(), boosted[1].to_ansi_block(), boosted[1]);
+        println!("  Center: {} -> {} {}", raw_c[2].to_ansi_block(), boosted[2].to_ansi_block(), boosted[2]);
+        println!("  Right:  {} -> {} {}", raw_c[3].to_ansi_block(), boosted[3].to_ansi_block(), boosted[3]);
+        return;
+    }
+
     if matches!(cmd.as_str(), "wasd" | "left" | "center" | "right" | "all") {
         stop_animation();
         if args.len() < 3 {
@@ -141,6 +192,7 @@ fn main() {
                     eprintln!("Error writing node: {}", e);
                     process::exit(1);
                 }
+                let _ = save_current_static();
                 println!("✓ Set {} to {}", cmd, c);
             }
             Err(e) => {
@@ -212,6 +264,36 @@ fn main() {
         return;
     }
 
+    if cmd == "monitor" {
+        if args.len() > 2 && matches!(args[2].as_str(), "stop" | "kill") {
+            if stop_animation() {
+                println!("✓ Power monitor stopped. Restored previous static color.");
+            } else {
+                println!("No monitor was running.");
+            }
+            print_status();
+            return;
+        }
+
+        let foreground = args.iter().any(|a| a == "--fg" || a == "-f");
+        if foreground {
+            println!("Starting Power & Battery Monitor in foreground (Press Ctrl+C to stop)...");
+            let running = Arc::new(AtomicBool::new(true));
+            let r_clone = running.clone();
+
+            ctrlc_handler(running);
+            let _ = power::run_power_monitor_loop(r_clone);
+            restore_last_static();
+            println!("\n✓ Restored previous static color.");
+            print_status();
+        } else {
+            let _ = anim::start_daemon("Power & Battery Monitor", |r| {
+                let _ = power::run_power_monitor_loop(r);
+            });
+        }
+        return;
+    }
+
     if cmd == "animate" || cmd == "anim" {
         if args.len() < 3 {
             eprintln!("Usage: omen-rgb animate <preset|stop|breathe|wave>");
@@ -271,6 +353,7 @@ fn main() {
                 eprintln!("Error writing zones: {}", e);
                 process::exit(1);
             }
+            let _ = save_current_static();
             println!("✓ Staged 4 zones: {}, {}, {}, {}", c0, c1, c2, c3);
             print_status();
             return;
@@ -284,6 +367,7 @@ fn main() {
             eprintln!("Error writing all zones: {}", e);
             process::exit(1);
         }
+        let _ = save_current_static();
         println!("✓ Set all zones to {}", c);
         return;
     }
@@ -314,7 +398,7 @@ fn ctrlc_handler(_running: Arc<AtomicBool>) {
         process::exit(0);
     }
     unsafe {
-        libc::signal(libc::SIGINT, handler as usize);
-        libc::signal(libc::SIGTERM, handler as usize);
+        libc::signal(libc::SIGINT, handler as *const () as usize);
+        libc::signal(libc::SIGTERM, handler as *const () as usize);
     }
 }

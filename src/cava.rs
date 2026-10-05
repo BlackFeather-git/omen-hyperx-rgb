@@ -17,12 +17,16 @@ pub fn cava_config_path() -> PathBuf {
 
 pub fn ensure_cava_config() -> io::Result<PathBuf> {
     let path = cava_config_path();
-    if !path.exists() {
-        fs::create_dir_all(get_config_dir())?;
-        let default_cfg = r#"# CAVA 4-Zone RGB Keyboard Visualizer Configuration
+    fs::create_dir_all(get_config_dir())?;
+    
+    // Balanced EQ curve to compensate for natural -6dB/octave acoustic rolloff
+    // This ensures Mids and Treble light up with the same intensity as Bass
+    let config_content = r#"# CAVA 4-Zone RGB Keyboard Visualizer Configuration
 [general]
-framerate = 30
+framerate = 35
 bars = 4
+lower_cutoff_freq = 35
+higher_cutoff_freq = 15000
 
 [input]
 method = pulse
@@ -35,18 +39,17 @@ data_format = binary
 bit_format = 8bit
 
 [smoothing]
-noise_reduction = 55
+noise_reduction = 45
 monstercat = 1
-gravity = 110
+gravity = 130
 
 [eq]
-1 = 0.8
-2 = 0.9
-3 = 1.0
-4 = 1.2
+1 = 0.85
+2 = 1.65
+3 = 2.45
+4 = 3.30
 "#;
-        fs::write(&path, default_cfg)?;
-    }
+    fs::write(&path, config_content)?;
     Ok(path)
 }
 
@@ -56,20 +59,24 @@ pub fn run_cava_loop(
 ) -> io::Result<()> {
     let cfg_path = ensure_cava_config()?;
 
-    // Base colors for the 4 zones: default to Midnight Violet palette if not specified
-    let base_colors = colors.unwrap_or([
-        Color::from_hex("E0B3FF").unwrap(), // WASD: Lilac
-        Color::from_hex("B36BFF").unwrap(), // Left: Medium Violet
-        Color::from_hex("6A2CFF").unwrap(), // Center: Deep Violet
-        Color::from_hex("2B0F6B").unwrap(), // Right: Midnight Navy
+    // Dynamic, punchy peak colors for the 4 zones:
+    // Zone 0 (Sub-Bass): Lilac / Electric Fuchsia (#E0B3FF)
+    // Zone 1 (Low-Mids): Vibrant Violet (#B36BFF)
+    // Zone 2 (High-Mids): Bright Royal Indigo (#7B42FF)
+    // Zone 3 (Treble): Crisp Cyber Cyan / White (#80E5FF)
+    let peak_colors = colors.unwrap_or([
+        Color::from_hex("E0B3FF").unwrap(), // Zone 0: Bass
+        Color::from_hex("B36BFF").unwrap(), // Zone 1: Low-Mid
+        Color::from_hex("7B42FF").unwrap(), // Zone 2: High-Mid
+        Color::from_hex("80E5FF").unwrap(), // Zone 3: Treble
     ]);
 
-    // Off/minimum baseline colors (subtle dark tint when silent)
+    // Baseline dark glow when quiet
     let min_colors = [
-        Color::from_hex("150820").unwrap(),
-        Color::from_hex("10061A").unwrap(),
-        Color::from_hex("0D0517").unwrap(),
-        Color::from_hex("080310").unwrap(),
+        Color::from_hex("10081C").unwrap(),
+        Color::from_hex("0D0618").unwrap(),
+        Color::from_hex("0A0414").unwrap(),
+        Color::from_hex("080512").unwrap(),
     ];
 
     let mut child: Child = Command::new("cava")
@@ -100,12 +107,12 @@ pub fn run_cava_loop(
                 if b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0 {
                     silent_frames += 1;
                     if silent_frames > 45 {
-                        // After ~1.5s of silence: restore original static color
+                        // After ~1.3s of silence: restore original static colors
                         if !is_in_fallback {
                             restore_last_static();
                             is_in_fallback = true;
                         }
-                        thread::sleep(Duration::from_millis(30));
+                        thread::sleep(Duration::from_millis(25));
                         continue;
                     }
                 } else {
@@ -113,17 +120,16 @@ pub fn run_cava_loop(
                     is_in_fallback = false;
                 }
 
-                // Map 0..255 amplitude to zone colors
-                let factor0 = (b0 as f64 / 255.0).clamp(0.0, 1.0);
-                let factor1 = (b1 as f64 / 255.0).clamp(0.0, 1.0);
-                let factor2 = (b2 as f64 / 255.0).clamp(0.0, 1.0);
-                let factor3 = (b3 as f64 / 255.0).clamp(0.0, 1.0);
+                // Non-linear perceptual scaling: powf(0.55) lifts mids and highs out of darkness
+                let factor0 = (b0 as f64 / 255.0).clamp(0.0, 1.0).powf(0.55);
+                let factor1 = (b1 as f64 / 255.0).clamp(0.0, 1.0).powf(0.55);
+                let factor2 = (b2 as f64 / 255.0).clamp(0.0, 1.0).powf(0.55);
+                let factor3 = (b3 as f64 / 255.0).clamp(0.0, 1.0).powf(0.55);
 
-                // Dynamically interpolate between min_colors and peak base_colors
-                let z0 = Color::lerp(min_colors[0], base_colors[0], factor0).to_hex();
-                let z1 = Color::lerp(min_colors[1], base_colors[1], factor1).to_hex();
-                let z2 = Color::lerp(min_colors[2], base_colors[2], factor2).to_hex();
-                let z3 = Color::lerp(min_colors[3], base_colors[3], factor3).to_hex();
+                let z0 = Color::lerp(min_colors[0], peak_colors[0], factor0).to_hex();
+                let z1 = Color::lerp(min_colors[1], peak_colors[1], factor1).to_hex();
+                let z2 = Color::lerp(min_colors[2], peak_colors[2], factor2).to_hex();
+                let z3 = Color::lerp(min_colors[3], peak_colors[3], factor3).to_hex();
 
                 let _ = set_4zones(&z0, &z1, &z2, &z3);
             }
