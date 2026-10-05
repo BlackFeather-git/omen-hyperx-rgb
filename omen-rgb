@@ -9,10 +9,13 @@ import re
 import json
 import time
 import math
+import signal
 
 SYSFS_BASE = "/sys/devices/platform/omen-hyperx-rgb"
 USER_CONFIG_DIR = os.path.expanduser("~/.config/omen-rgb")
 USER_PRESETS_FILE = os.path.join(USER_CONFIG_DIR, "presets.json")
+PID_FILE = os.path.join(USER_CONFIG_DIR, "anim.pid")
+LAST_STATIC_FILE = os.path.join(USER_CONFIG_DIR, "last_static.json")
 
 BUILTIN_PRESETS = {
     # Raven's Favorites from Images
@@ -45,6 +48,17 @@ BUILTIN_PRESETS = {
     "magenta":         {"all": "FF00FF"},
     "yellow":          {"all": "FFFF00"},
     "off":             {"all": "000000"},
+}
+
+ANIMATED_PRESETS = {
+    "breathe-violet": ("breathe", ["6A2CFF", "0D0B1F", "0.06"]),
+    "breathe-fuchsia": ("breathe", ["DB1FFF", "7030EF", "0.06"]),
+    "violet-wave":     ("wave-palette", [["E0B3FF", "B36BFF", "6A2CFF", "2B0F6B"], "0.08"]),
+    "cyber-wave":      ("wave", ["00FFFF", "FF007F", "0.09"]),
+    "matrix-rain":     ("wave", ["00FF33", "002200", "0.10"]),
+    "fire-pulse":      ("wave-palette", [["FFF0A0", "FFCC00", "FF5500", "CC0000"], "0.08"]),
+    "aurora":          ("wave-palette", [["50FA7B", "8BE9FD", "BD93F9", "6A2CFF"], "0.06"]),
+    "rainbow-wave":    ("rainbow", ["0.05"]),
 }
 
 def load_user_presets():
@@ -110,25 +124,91 @@ def ansi_box(hex_col):
     except Exception:
         return "  "
 
+def save_current_static():
+    os.makedirs(USER_CONFIG_DIR, exist_ok=True)
+    wasd = read_node("wasd")
+    left = read_node("left")
+    center = read_node("center")
+    right = read_node("right")
+    if wasd and left and center and right:
+        data = {
+            "wasd": wasd.lstrip("#"),
+            "left": left.lstrip("#"),
+            "center": center.lstrip("#"),
+            "right": right.lstrip("#")
+        }
+        with open(LAST_STATIC_FILE, "w") as f:
+            json.dump(data, f)
+
+def restore_last_static():
+    if os.path.exists(LAST_STATIC_FILE):
+        try:
+            with open(LAST_STATIC_FILE, "r") as f:
+                data = json.load(f)
+            for z in ("wasd", "left", "center", "right"):
+                if z in data:
+                    write_node(z, data[z])
+            return True
+        except Exception:
+            pass
+    return False
+
+def is_anim_running():
+    if os.path.exists(PID_FILE):
+        try:
+            with open(PID_FILE, "r") as f:
+                pid = int(f.read().strip())
+            os.kill(pid, 0)
+            return pid
+        except (OSError, ValueError):
+            if os.path.exists(PID_FILE):
+                try:
+                    os.remove(PID_FILE)
+                except OSError:
+                    pass
+    return None
+
+def stop_animation():
+    pid = is_anim_running()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            time.sleep(0.1)
+        except OSError:
+            pass
+        if os.path.exists(PID_FILE):
+            try:
+                os.remove(PID_FILE)
+            except OSError:
+                pass
+        restore_last_static()
+        return True
+    return False
+
 def print_status():
     if not os.path.exists(SYSFS_BASE):
         print(f"Error: {SYSFS_BASE} not found. Is omen_hyperx_rgb kernel module loaded?")
         sys.exit(1)
 
-    brightness = read_node("brightness")
+    pid = is_anim_running()
+    anim_status = f"\033[1;32mActive (PID {pid})\033[0m" if pid else "\033[1;30mNone (Static Mode)\033[0m"
+
     wasd = read_node("wasd")
     left = read_node("left")
     center = read_node("center")
     right = read_node("right")
 
     print("\033[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard ===\033[0m")
-    print(f"  \033[1mHardware Backlight:\033[0m Physical F9 button toggled")
+    print(f"  \033[1mAnimation:          \033[0m {anim_status}")
+    print(f"  \033[1mHardware Backlight: \033[0m Physical F9 button toggled")
     print(f"  \033[1mZone 0 (WASD):      \033[0m {ansi_box(wasd)} {wasd}")
     print(f"  \033[1mZone 1 (Left):      \033[0m {ansi_box(left)} {left}")
     print(f"  \033[1mZone 2 (Center):    \033[0m {ansi_box(center)} {center}")
     print(f"  \033[1mZone 3 (Right):     \033[0m {ansi_box(right)} {right}")
 
 def set_preset(name):
+    stop_animation()
+
     presets = get_all_presets()
     if name not in presets:
         avail = ", ".join(sorted(presets.keys()))
@@ -162,30 +242,41 @@ def save_current_as_preset(name):
 
     print(f"✓ Saved current keyboard colors as user preset '{name}' in {USER_PRESETS_FILE}")
 
-def run_animation(anim_type, args):
-    print(f"Starting {anim_type} animation (Press Ctrl+C to stop)...")
+def run_animation_loop(anim_type, args):
+    def handle_sigterm(signum, frame):
+        restore_last_static()
+        if os.path.exists(PID_FILE):
+            try:
+                os.remove(PID_FILE)
+            except OSError:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
+    signal.signal(signal.SIGINT, handle_sigterm)
+
     try:
         if anim_type == "breathe":
-            # Breathe between color1 and color2 (or black)
             c1_str = args[0] if len(args) > 0 else "6A2CFF"
-            c2_str = args[1] if len(args) > 1 else "000000"
+            c2_str = args[1] if len(args) > 1 else "0D0B1F"
+            spd = float(args[2]) if len(args) > 2 else 0.06
             r1, g1, b1 = hex_to_rgb(c1_str)
             r2, g2, b2 = hex_to_rgb(c2_str)
 
             t = 0.0
             while True:
-                factor = (math.sin(t) + 1.0) / 2.0  # 0.0 to 1.0
+                factor = (math.sin(t) + 1.0) / 2.0
                 r = r2 + (r1 - r2) * factor
                 g = g2 + (g1 - g2) * factor
                 b = b2 + (b1 - b2) * factor
                 write_node("all", rgb_to_hex(r, g, b))
-                t += 0.08
+                t += spd
                 time.sleep(0.03)
 
         elif anim_type == "wave":
-            # Wave across the 4 zones: WASD -> Left -> Center -> Right
             c1_str = args[0] if len(args) > 0 else "00FFFF"
-            c2_str = args[1] if len(args) > 1 else "6A2CFF"
+            c2_str = args[1] if len(args) > 1 else "DB1FFF"
+            spd = float(args[2]) if len(args) > 2 else 0.09
             r1, g1, b1 = hex_to_rgb(c1_str)
             r2, g2, b2 = hex_to_rgb(c2_str)
 
@@ -198,27 +289,87 @@ def run_animation(anim_type, args):
                     g = g2 + (g1 - g2) * factor
                     b = b2 + (b1 - b2) * factor
                     write_node(z, rgb_to_hex(r, g, b))
-                t += 0.12
-                time.sleep(0.04)
-
-        elif anim_type == "cycle":
-            # Spectrum color cycle
-            t = 0.0
-            while True:
-                r = (math.sin(t) + 1.0) / 2.0 * 255
-                g = (math.sin(t + 2.094) + 1.0) / 2.0 * 255
-                b = (math.sin(t + 4.188) + 1.0) / 2.0 * 255
-                write_node("all", rgb_to_hex(r, g, b))
-                t += 0.04
+                t += spd
                 time.sleep(0.03)
 
-    except KeyboardInterrupt:
-        print("\nStopped animation.")
+        elif anim_type == "wave-palette":
+            palette = args[0]
+            spd = float(args[1]) if len(args) > 1 else 0.08
+            colors = [hex_to_rgb(c) for c in palette]
+            n = len(colors)
+
+            t = 0.0
+            while True:
+                for z_idx, z in enumerate(("wasd", "left", "center", "right")):
+                    pos = (t + z_idx) % n
+                    i0 = int(pos) % n
+                    i1 = (i0 + 1) % n
+                    frac = pos - int(pos)
+                    r = colors[i0][0] + (colors[i1][0] - colors[i0][0]) * frac
+                    g = colors[i0][1] + (colors[i1][1] - colors[i0][1]) * frac
+                    b = colors[i0][2] + (colors[i1][2] - colors[i0][2]) * frac
+                    write_node(z, rgb_to_hex(r, g, b))
+                t += spd
+                time.sleep(0.04)
+
+        elif anim_type == "rainbow":
+            spd = float(args[0]) if len(args) > 0 else 0.05
+            t = 0.0
+            while True:
+                for z_idx, z in enumerate(("wasd", "left", "center", "right")):
+                    phase = t - (z_idx * 0.7)
+                    r = (math.sin(phase) + 1.0) / 2.0 * 255
+                    g = (math.sin(phase + 2.094) + 1.0) / 2.0 * 255
+                    b = (math.sin(phase + 4.188) + 1.0) / 2.0 * 255
+                    write_node(z, rgb_to_hex(r, g, b))
+                t += spd
+                time.sleep(0.03)
+
+    except Exception:
+        pass
+    finally:
+        restore_last_static()
+        if os.path.exists(PID_FILE):
+            try:
+                os.remove(PID_FILE)
+            except OSError:
+                pass
+
+def start_animation_daemon(anim_type, args, desc, foreground=False):
+    stop_animation()
+    save_current_static()
+
+    if foreground:
+        print(f"Starting {desc} in foreground (Press Ctrl+C to stop)...")
+        try:
+            run_animation_loop(anim_type, args)
+        except KeyboardInterrupt:
+            pass
+        restore_last_static()
+        print("\n✓ Restored previous static color.")
         print_status()
+        return
+
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        with open(PID_FILE, "w") as f:
+            f.write(str(os.getpid()))
+        # Detach file descriptors
+        devnull = open(os.devnull, "wb")
+        os.dup2(devnull.fileno(), sys.stdin.fileno())
+        os.dup2(devnull.fileno(), sys.stdout.fileno())
+        os.dup2(devnull.fileno(), sys.stderr.fileno())
+        run_animation_loop(anim_type, args)
+        sys.exit(0)
+    else:
+        print(f"✓ Started sustaining animation '{desc}' in background (PID {pid})")
+        print("  Run 'omen-rgb animate stop' or choose any static preset to stop.")
 
 def print_help():
     presets = get_all_presets()
     p_names = ", ".join(sorted(presets.keys()))
+    a_names = ", ".join(sorted(ANIMATED_PRESETS.keys()))
     print(f"""omen-rgb - Modern HP OMEN 4-Zone RGB Lighting Controller
 
 Usage:
@@ -229,26 +380,33 @@ Usage:
   omen-rgb center <hex>             Set Center cluster (Zone 2)
   omen-rgb right <hex>              Set Right / Numpad (Zone 3)
   omen-rgb <z0> <z1> <z2> <z3>      Set all 4 zones in one command
-  omen-rgb preset <name>            Apply lighting preset
+  omen-rgb preset <name>            Apply static lighting preset
   omen-rgb save <name>              Save current 4-zone state as custom preset
-  omen-rgb animate <breathe|wave|cycle> [colors...]
 
-Available Presets:
+Animations (Run in background automatically):
+  omen-rgb animate <preset>         Run animated preset in background
+  omen-rgb animate stop             Stop active animation & restore static colors
+  omen-rgb animate breathe <c1> [c2] Custom breathing animation
+  omen-rgb animate wave <c1> [c2]   Custom wave animation
+  omen-rgb animate --fg <preset>    Run animation in foreground (Ctrl+C to stop)
+
+Static Presets:
   {p_names}
+
+Animated Presets:
+  {a_names}
 
 Custom Presets:
   Saved in ~/.config/omen-rgb/presets.json
 
 Examples:
-  omen-rgb all 00FFFF
-  omen-rgb wasd FF0000
-  omen-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
-  omen-rgb preset midnight-violet
-  omen-rgb preset neon-fuchsia
-  omen-rgb preset cyberpunk
-  omen-rgb save my-setup
-  omen-rgb animate breathe 6A2CFF
-  omen-rgb animate wave 00FFFF DB1FFF
+  omen-rgb midnight-violet
+  omen-rgb neon-fuchsia
+  omen-rgb animate breathe-violet
+  omen-rgb animate violet-wave
+  omen-rgb animate cyber-wave
+  omen-rgb animate rainbow-wave
+  omen-rgb animate stop
 """)
 
 def main():
@@ -263,8 +421,9 @@ def main():
         return
 
     if cmd in ("wasd", "left", "center", "right", "all"):
+        stop_animation()
         if len(sys.argv) < 3:
-            print(f"Error: Missing color hex code for \x27{cmd}\x27", file=sys.stderr)
+            print(f"Error: Missing color hex code for '{cmd}'", file=sys.stderr)
             sys.exit(1)
         val = clean_hex(sys.argv[2])
         write_node(cmd, val)
@@ -275,7 +434,12 @@ def main():
         if len(sys.argv) < 3:
             print("Error: Missing preset name.", file=sys.stderr)
             sys.exit(1)
-        set_preset(sys.argv[2].lower())
+        name = sys.argv[2].lower()
+        if name in ANIMATED_PRESETS:
+            anim_type, args = ANIMATED_PRESETS[name]
+            start_animation_daemon(anim_type, args, name)
+        else:
+            set_preset(name)
         return
 
     if cmd == "save":
@@ -285,16 +449,48 @@ def main():
         save_current_as_preset(sys.argv[2].lower())
         return
 
-    if cmd == "animate":
+    if cmd in ("animate", "anim"):
         if len(sys.argv) < 3:
-            print("Usage: omen-rgb animate <breathe|wave|cycle> [colors...]", file=sys.stderr)
+            avail = ", ".join(sorted(ANIMATED_PRESETS.keys()))
+            print(f"Usage: omen-rgb animate <preset|breathe|wave|rainbow|stop>\nAnimated Presets: {avail}", file=sys.stderr)
             sys.exit(1)
-        anim_type = sys.argv[2].lower()
-        run_animation(anim_type, sys.argv[3:])
-        return
+
+        sub = sys.argv[2].lower()
+
+        if sub in ("stop", "kill"):
+            if stop_animation():
+                print("✓ Animation stopped. Restored previous static color.")
+            else:
+                print("No animation was running.")
+            print_status()
+            return
+
+        foreground = False
+        arg_offset = 2
+        if sub in ("--fg", "-f", "--foreground"):
+            foreground = True
+            if len(sys.argv) < 4:
+                print("Error: Missing animation name after --fg", file=sys.stderr)
+                sys.exit(1)
+            sub = sys.argv[3].lower()
+            arg_offset = 3
+
+        if sub in ANIMATED_PRESETS:
+            anim_type, args = ANIMATED_PRESETS[sub]
+            start_animation_daemon(anim_type, args, sub, foreground=foreground)
+            return
+
+        if sub in ("breathe", "wave", "rainbow"):
+            extra_args = sys.argv[arg_offset + 1:]
+            start_animation_daemon(sub, extra_args, f"custom {sub}", foreground=foreground)
+            return
+
+        print(f"Error: Unknown animation '{sub}'. Available: {', '.join(sorted(ANIMATED_PRESETS.keys()))}", file=sys.stderr)
+        sys.exit(1)
 
     # Check if 4 colors given directly: omen-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
     if len(sys.argv) == 5:
+        stop_animation()
         z0 = clean_hex(sys.argv[1])
         z1 = clean_hex(sys.argv[2])
         z2 = clean_hex(sys.argv[3])
@@ -309,18 +505,24 @@ def main():
 
     # Check if single hex given directly: omen-rgb 00FFFF
     if re.fullmatch(r"#?[0-9a-fA-F]{6}", sys.argv[1]):
+        stop_animation()
         val = clean_hex(sys.argv[1])
         write_node("all", val)
         print(f"✓ Set all zones to #{val}")
         return
 
-    # Direct preset shortcut: omen-rgb midnight-violet
+    # Direct preset shortcut: omen-rgb breathe-violet / omen-rgb midnight-violet
+    if cmd in ANIMATED_PRESETS:
+        anim_type, args = ANIMATED_PRESETS[cmd]
+        start_animation_daemon(anim_type, args, cmd)
+        return
+
     all_presets = get_all_presets()
     if cmd in all_presets:
         set_preset(cmd)
         return
 
-    print(f"Error: Unknown command or preset \x27{sys.argv[1]}\x27. Run \x27omen-rgb --help\x27 for usage.", file=sys.stderr)
+    print(f"Error: Unknown command or preset '{sys.argv[1]}'. Run 'omen-rgb --help' for usage.", file=sys.stderr)
     sys.exit(1)
 
 if __name__ == "__main__":
