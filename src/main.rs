@@ -270,7 +270,20 @@ fn main() {
             return;
         }
 
-        eprintln!("Error: Unknown animation '{}'. Available: {}", sub, ANIM_PRESETS.join(", "));
+        let user_all = config::load_all_user_presets();
+        if let Some(config::UserPresetValue::Animated { .. }) = user_all.get(&sub) {
+            apply_animated_preset(&sub);
+            return;
+        }
+
+        let mut all_anims: Vec<_> = ANIM_PRESETS.iter().map(|s| s.to_string()).collect();
+        for (k, v) in user_all {
+            if let config::UserPresetValue::Animated { .. } = v {
+                all_anims.push(k);
+            }
+        }
+        all_anims.sort();
+        eprintln!("Error: Unknown animation '{}'. Available: {}", sub, all_anims.join(", "));
         process::exit(1);
     }
 

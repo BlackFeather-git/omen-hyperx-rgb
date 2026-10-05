@@ -85,8 +85,9 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
     let user_presets = load_all_user_presets();
     if let Some(val) = user_presets.get(name) {
         if let UserPresetValue::Animated { anim_type, colors, speed } = val {
-            let spd = speed.unwrap_or(1.0);
-            let scaled_t = t * spd;
+            let raw_spd = speed.unwrap_or(0.06);
+            let spd_mult = if raw_spd <= 0.2 { raw_spd / 0.05 } else { raw_spd };
+            let scaled_t = t * spd_mult;
 
             if anim_type == "wave" {
                 if let Some(cols) = colors {
