@@ -18,14 +18,16 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
         "breathe-violet" => {
             let c1 = Color::from_hex("6A2CFF").unwrap();
             let c2 = Color::from_hex("0D0B1F").unwrap();
-            let factor = (t.sin() + 1.0) / 2.0;
+            let raw = (t.sin() + 1.0) / 2.0;
+            let factor = raw.powf(2.0); // Organic gamma ease prevents abrupt LED turn-off
             let c = Color::lerp(c2, c1, factor).to_hex();
             return [c.clone(), c.clone(), c.clone(), c];
         }
         "breathe-fuchsia" => {
             let c1 = Color::from_hex("DB1FFF").unwrap();
             let c2 = Color::from_hex("7030EF").unwrap();
-            let factor = (t.sin() + 1.0) / 2.0;
+            let raw = (t.sin() + 1.0) / 2.0;
+            let factor = raw.powf(2.0);
             let c = Color::lerp(c2, c1, factor).to_hex();
             return [c.clone(), c.clone(), c.clone(), c];
         }
@@ -104,7 +106,8 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
                     if cols.len() >= 2 {
                         let c1 = Color::from_hex(&cols[0]).unwrap_or(Color::new(255, 255, 255));
                         let c2 = Color::from_hex(&cols[1]).unwrap_or(Color::new(0, 0, 0));
-                        let factor = (scaled_t.sin() + 1.0) / 2.0;
+                        let raw = (scaled_t.sin() + 1.0) / 2.0;
+                        let factor = raw.powf(2.0); // Smooth gamma ease
                         let c = Color::lerp(c2, c1, factor).to_hex();
                         return [c.clone(), c.clone(), c.clone(), c];
                     }
@@ -150,7 +153,8 @@ fn sample_palette_wave(palette: &[Color], t: f64) -> [String; 4] {
     let n = palette.len() as f64;
     let mut out = [String::new(), String::new(), String::new(), String::new()];
     for z in 0..4 {
-        let pos = (t + z as f64).rem_euclid(n);
+        // (t - z) creates natural left-to-right propagation: WASD (0) -> Left (1) -> Center (2) -> Right (3)
+        let pos = (t - z as f64).rem_euclid(n);
         let i0 = pos.floor() as usize % palette.len();
         let i1 = (i0 + 1) % palette.len();
         let frac = pos - pos.floor();

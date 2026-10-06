@@ -142,6 +142,10 @@ fn apply_animated_preset(name: &str) {
     st.preset = name.to_string();
     let _ = save_state(&st);
 
+    // Write initial animation frame directly to hardware so keys update with 0ms delay
+    let frame0 = anim::get_anim_frame(name, 0.0);
+    let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
+
     start_daemon_if_needed();
     println!("✓ Applied animated preset '{}' in unified daemon", name);
     print_status();
