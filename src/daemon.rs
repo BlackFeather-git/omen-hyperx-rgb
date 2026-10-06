@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::anim::{get_anim_frame, ANIM_PRESETS};
+use crate::anim::get_anim_frame;
 use crate::cava::{modulate_colors, CavaStream};
 use crate::color::Color;
-use crate::config::{pid_file, restore_last_static, save_current_static};
+use crate::config::{pid_file, restore_last_static};
 use crate::hw::{set_4zones, write_node};
 use crate::power::{anim_disconnect_discharge, anim_lightning_connect, get_battery_capacity, is_ac_online};
-use crate::state::{load_state, state_file, AppState};
+use crate::state::load_state;
 
 pub fn run_unified_daemon(running: Arc<AtomicBool>) {
     let mut cava_stream: Option<CavaStream> = None;
@@ -58,25 +58,25 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             // Low Battery Guards (when discharging on battery)
             if !ac_now {
                 if capacity <= 10 {
-                    let _ = write_node("all", "FF0000"); // Solid Critical Red
+                    let _ = write_node("all", "FF0000"); // Solid Intense Pure Red
                     in_low_battery_warning = true;
                     thread::sleep(Duration::from_millis(300));
                     continue;
                 } else if capacity <= 15 {
                     in_low_battery_warning = true;
-                    let _ = write_node("all", "F44336");
+                    let _ = write_node("all", "FF1100"); // Deep Crimson Pulse
                     thread::sleep(Duration::from_millis(300));
-                    let _ = write_node("all", "330000");
+                    let _ = write_node("all", "220000");
                     thread::sleep(Duration::from_millis(300));
                     continue;
                 } else if capacity <= 20 {
                     in_low_battery_warning = true;
-                    let _ = write_node("all", "EF9A9A"); // Light Red
+                    let _ = write_node("all", "FF3300"); // Fiery Blood Orange / Red (No Blue wash)
                     thread::sleep(Duration::from_millis(400));
                     continue;
                 } else if capacity <= 25 {
                     in_low_battery_warning = true;
-                    let _ = write_node("all", "FFF176"); // Warning Light Yellow
+                    let _ = write_node("all", "FFAA00"); // Vivid Warning Amber Gold
                     thread::sleep(Duration::from_millis(400));
                     continue;
                 } else if in_low_battery_warning {

@@ -94,7 +94,7 @@ pub fn restore_last_static() -> bool {
 }
 
 pub fn load_all_user_presets() -> HashMap<String, UserPresetValue> {
-    let mut map = HashMap::new();
+    let map = HashMap::new();
     let path = presets_file();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {

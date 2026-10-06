@@ -29,7 +29,7 @@ Through hardware reverse-engineering of Board ID `8EDC` (BIOS `F.06`), we discov
                    │ Direct sysfs TrueColor Hex I/O (< 0.1ms)
                    │
 ┌──────────────────┴────────────────────────────────────────────────────────┐
-│                   omen-rgb (Rust v2.1 Native Binary: 526 KB)             │
+│                   omen-rgb (Rust v2.2 Native Binary: 564 KB)             │
 │                                                                           │
 │  [ Layer 0: Base Lighting ]   [ Layer 1: Zero-Lag CAVA ]  [ Layer 2: Power Events ] │
 │  • Static Palettes            • 35 FPS Unbuffered FFT     • Charger Lightning Arc  │
@@ -38,9 +38,10 @@ Through hardware reverse-engineering of Board ID `8EDC` (BIOS `F.06`), we discov
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-* **Kernel Driver:** Lightweight C module (`omen_hyperx_rgb.c`) exposing sysfs attributes with non-root `wheel` group write permissions via udev.
+* **Kernel Driver:** Lightweight C module (`omen_hyperx_rgb.c`) exposing sysfs attributes with non-root permissions via Triple-Lock architecture (`systemd-tmpfiles`, udev, systemd boot service).
 * **DKMS Autoload:** Recompiles automatically on kernel updates (`7.2.x-cachyos`, LLVM/Clang).
-* **Unified Userspace Engine:** Single native compiled Rust binary (`526 KB`), zero garbage collection, `< 1.8 MB` RAM footprint.
+* **Unified Userspace Engine:** Single native compiled Rust binary (`564 KB`), zero garbage collection, `< 1.8 MB` RAM footprint.
+* **Hardware Backlight Control:** Physical `Fn + F9` key (or `F9` with BIOS Fn-lock) toggles hardware EC PWM brightness directly (Off -> 50% -> 100%).
 
 ---
 

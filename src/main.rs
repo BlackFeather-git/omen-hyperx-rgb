@@ -13,7 +13,7 @@ use std::process;
 
 use anim::ANIM_PRESETS;
 use color::Color;
-use config::{is_anim_running, restore_last_static, save_current_static, save_user_preset, stop_animation};
+use config::{is_anim_running, save_current_static, save_user_preset, stop_animation};
 use daemon::start_daemon_if_needed;
 use hw::{is_driver_loaded, read_all_zones, set_4zones, write_node};
 use presets::get_all_static_presets;
@@ -62,12 +62,13 @@ fn print_status() {
     let ac = if power::is_ac_online() { "AC Connected (⚡)" } else { "Battery (🔋)" };
     let bat = power::get_battery_capacity();
 
-    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v2.1) ===\x1b[0m");
+    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v2.2) ===\x1b[0m");
     println!("  \x1b[1mUnified Daemon:     \x1b[0m {}", daemon_str);
     println!("  \x1b[1mActive Preset/Mode: \x1b[0m {} ({})", st.preset, st.mode);
     println!("  \x1b[1mCAVA Audio Sync:    \x1b[0m {}", cava_str);
     println!("  \x1b[1mPower Monitor:      \x1b[0m {}", power_str);
     println!("  \x1b[1mHardware Power:     \x1b[0m {} - {}%", ac, bat);
+    println!("  \x1b[1mHardware Backlight: \x1b[0m Fn + F9 toggled (Off -> 50% -> 100%)");
     println!("  \x1b[1mZone 0 (WASD):      \x1b[0m {} {}", c0.to_ansi_block(), c0);
     println!("  \x1b[1mZone 1 (Left):      \x1b[0m {} {}", c1.to_ansi_block(), c1);
     println!("  \x1b[1mZone 2 (Center):    \x1b[0m {} {}", c2.to_ansi_block(), c2);
@@ -82,7 +83,7 @@ fn print_help() {
     let a_str = ANIM_PRESETS.join(", ");
 
     println!(
-        r#"omen-rgb 2.1 (Rust) - Unified Dynamic 4-Zone RGB Controller
+        r#"omen-rgb 2.2 (Rust) - Unified Dynamic 4-Zone RGB Controller
 
 Usage:
   omen-rgb status                   Show live RGB status, CAVA sync, & battery telemetry
@@ -101,6 +102,9 @@ Dynamic Audio & Power Features:
   omen-rgb cava stop                Turn off audio reactivity (returns to steady preset)
   omen-rgb monitor [on|off]         Toggle AC Lightning & Battery Guard
   omen-rgb stop                     Stop daemon & return to static mode
+
+Hardware Control:
+  Fn + F9 (or F9 with Fn-Lock)      Physical hardware brightness toggle (Off -> 50% -> 100%)
 
 Static Presets:
   {}
