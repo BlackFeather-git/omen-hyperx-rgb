@@ -94,11 +94,19 @@ fn print_status() {
 }
 
 fn print_help() {
-    let statics = get_all_static_presets();
-    let mut s_names: Vec<_> = statics.keys().cloned().collect();
-    s_names.sort();
-    let s_str = s_names.join(", ");
-    let a_str = ANIM_PRESETS.join(", ");
+    let builtin_static: Vec<&str> = presets::BUILTIN_STATIC.iter().map(|(n, _)| *n).collect();
+    let mut custom_static: Vec<String> = config::load_user_static_presets().into_keys().collect();
+    custom_static.sort();
+
+    let user_anims = config::load_all_user_presets();
+    let mut custom_anims: Vec<String> = user_anims
+        .into_iter()
+        .filter_map(|(k, v)| if matches!(v, config::UserPresetValue::Animated { .. }) { Some(k) } else { None })
+        .collect();
+    custom_anims.sort();
+
+    let custom_static_str = if custom_static.is_empty() { "none".to_string() } else { custom_static.join(", ") };
+    let custom_anims_str = if custom_anims.is_empty() { "none".to_string() } else { custom_anims.join(", ") };
 
     println!(
         r#"hyperx-rgb 3.0 (Rust) - Unified Dynamic 4-Zone RGB Controller
@@ -126,19 +134,28 @@ Hardware Control:
   Fn + F9 (or F9 with Fn-Lock)        Physical hardware brightness toggle (Off -> 50% -> 100%)
 
 Static Presets:
-  {}
+  Built-in:   {}
+  Custom:     {}
 
 Animated Presets:
-  {}
+  Waves:      violet-wave, neon-stream, center-ripple, cyber-wave, matrix-rain, fire-pulse, aurora, rainbow-wave
+  Breathing:  breathe-violet, breathe-fuchsia, solar-flare, heartbeat
+  Beams:      knight-rider, ping-pong
+  Custom:     {}
 
 Examples:
   hyperx-rgb midnight-violet          # Set favorite static palette
-  hyperx-rgb animate violet-wave      # Set traveling purple cascade
+  hyperx-rgb animate neon-stream      # Set continuous cyber cyan/violet/magenta stream
+  hyperx-rgb animate center-ripple    # Set radial ripple pulsing outward from Center
+  hyperx-rgb animate heartbeat        # Set rhythmic EKG cardiac double-pulse
+  hyperx-rgb animate solar-flare      # Set molten amber-gold breathing
   hyperx-rgb gen triad 7B1FA2         # Procedural ephemeral harmonious generation
   hyperx-rgb cava                     # Enable zero-lag audio visualizer over active colors
   hyperx-rgb cava stop                # Stop audio sync, keep steady lighting
 "#,
-        s_str, a_str
+        builtin_static.join(", "),
+        custom_static_str,
+        custom_anims_str
     );
 }
 
