@@ -69,12 +69,23 @@ fn print_status() {
     let ac = if power::is_ac_online() { "AC Connected (⚡)" } else { "Battery (🔋)" };
     let bat = power::get_battery_capacity();
 
+    let telemetry_str = if pid.is_some() {
+        if let Ok(reply) = send_daemon_msg(&DaemonMsg::GetTelemetry) {
+            format!("\x1b[1;33m{}\x1b[0m", reply.msg)
+        } else {
+            "N/A".to_string()
+        }
+    } else {
+        "0 writes/sec (0.0% EC duty cycle - Idle)".to_string()
+    };
+
     println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v3.0) ===\x1b[0m");
     println!("  \x1b[1mUnified Daemon:     \x1b[0m {}", daemon_str);
     println!("  \x1b[1mActive Preset/Mode: \x1b[0m {} ({})", st.preset, st.mode);
     println!("  \x1b[1mCAVA Audio Sync:    \x1b[0m {}", cava_str);
     println!("  \x1b[1mPower Monitor:      \x1b[0m {}", power_str);
     println!("  \x1b[1mHardware Power:     \x1b[0m {} - {}%", ac, bat);
+    println!("  \x1b[1mEC Bus Telemetry:   \x1b[0m {}", telemetry_str);
     println!("  \x1b[1mHardware Backlight: \x1b[0m Fn + F9 toggled (Off -> 50% -> 100%)");
     println!("  \x1b[1mZone 0 (WASD):      \x1b[0m {} {}", c0.to_ansi_block(), c0);
     println!("  \x1b[1mZone 1 (Left):      \x1b[0m {} {}", c1.to_ansi_block(), c1);

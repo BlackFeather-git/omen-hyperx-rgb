@@ -244,4 +244,65 @@ mod tests {
         assert_eq!(smoothstep(0.0, 1.0, 1.0), 1.0);
         assert_eq!(smoothstep(0.0, 1.0, 0.5), 0.5);
     }
+
+    #[test]
+    fn test_carry_buffer_fragmented_stream() {
+        // Simulates fragmented pipe reads: [1, 2], then [3, 4, 10, 20], then [30, 40]
+        let mut carry = [0u8; 3];
+        let mut carry_len = 0usize;
+
+        let process_chunk = |chunk: &[u8], carry: &mut [u8; 3], carry_len: &mut usize| -> Option<[u8; 4]> {
+            let mut combined = [0u8; 16];
+            let total = *carry_len + chunk.len();
+            combined[..*carry_len].copy_from_slice(&carry[..*carry_len]);
+            combined[*carry_len..total].copy_from_slice(chunk);
+
+            let full_frames_bytes = total - (total % 4);
+            let mut chunk_res = None;
+            if full_frames_bytes >= 4 {
+                let last_idx = full_frames_bytes - 4;
+                chunk_res = Some([
+                    combined[last_idx],
+                    combined[last_idx + 1],
+                    combined[last_idx + 2],
+                    combined[last_idx + 3],
+                ]);
+            }
+
+            let rem = total % 4;
+            *carry_len = rem;
+            if rem > 0 {
+                carry[..rem].copy_from_slice(&combined[full_frames_bytes..total]);
+            }
+            chunk_res
+        };
+
+        // Chunk 1: 2 bytes (partial frame)
+        assert_eq!(process_chunk(&[1, 2], &mut carry, &mut carry_len), None);
+        assert_eq!(carry_len, 2);
+
+        // Chunk 2: 4 bytes (completes frame 1: [1, 2, 3, 4], and leaves [10, 20])
+        let f2 = process_chunk(&[3, 4, 10, 20], &mut carry, &mut carry_len);
+        assert_eq!(f2, Some([1, 2, 3, 4]));
+        assert_eq!(carry_len, 2);
+
+        // Chunk 3: 2 bytes (completes frame 2: [10, 20, 30, 40])
+        let f3 = process_chunk(&[30, 40], &mut carry, &mut carry_len);
+        assert_eq!(f3, Some([10, 20, 30, 40]));
+        assert_eq!(carry_len, 0);
+    }
+
+    #[test]
+    fn test_modulate_colors_determinism() {
+        let base = [
+            Color::new(255, 0, 128),
+            Color::new(0, 255, 64),
+            Color::new(64, 128, 255),
+            Color::new(255, 255, 255),
+        ];
+        let amp = [120, 200, 50, 10];
+        let out1 = modulate_colors(&base, amp);
+        let out2 = modulate_colors(&base, amp);
+        assert_eq!(out1, out2);
+    }
 }

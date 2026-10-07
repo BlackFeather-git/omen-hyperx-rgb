@@ -105,20 +105,63 @@ impl Compositor {
         modifier_layer_1: Option<[Color; 4]>,
         overlay_layer_2: Option<[Color; 4]>,
     ) -> [Color; 4] {
-        // Step 1: Base layer or Layer 1 modifier
+        // Step 1: Base layer or Layer 1 modifier (CAVA, GameMode, LockScreen)
         let mid = modifier_layer_1.unwrap_or(base_colors);
 
-        // Step 2: Layer 2 Cross-Fade interpolation
-        let blended = if let Some(t) = self.cross_fade.sample(Instant::now()) {
-            self.cross_fade.apply(&mid, t)
-        } else {
-            mid
-        };
+        // Step 2: Emergency Overlays (e.g. low battery / lightning flash)
+        let combined = overlay_layer_2.unwrap_or(mid);
 
-        // Step 3: Layer 2 Emergency Overlays (e.g. low battery override)
-        let final_frame = overlay_layer_2.unwrap_or(blended);
+        // Step 3: Cross-Fade interpolation as the FINAL step!
+        // Blends previous composite to new composite uniformly, eliminating overlay snap.
+        let final_frame = if let Some(t) = self.cross_fade.sample(Instant::now()) {
+            self.cross_fade.apply(&combined, t)
+        } else {
+            combined
+        };
 
         self.last_rendered = final_frame;
         final_frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cross_fade_sample_inactive() {
+        let cf = CrossFade::new();
+        assert_eq!(cf.sample(Instant::now()), None);
+    }
+
+    #[test]
+    fn test_cross_fade_sample_endpoints() {
+        let mut cf = CrossFade::new();
+        let initial = [Color::new(0, 0, 0); 4];
+        cf.start(&initial);
+
+        // Immediate sample at start should be ~0.0
+        let t0 = cf.sample(cf.start_time).unwrap();
+        assert!(t0 < 0.001);
+
+        // Sample at halfway (250ms) should be exactly 0.5 (Hermite symmetry: 3(0.5)^2 - 2(0.5)^3 = 0.5)
+        let mid_instant = cf.start_time + Duration::from_millis(250);
+        let t_mid = cf.sample(mid_instant).unwrap();
+        assert!((t_mid - 0.5).abs() < 0.01);
+
+        // Sample at or past duration (500ms) should return None (completed)
+        let end_instant = cf.start_time + Duration::from_millis(500);
+        assert_eq!(cf.sample(end_instant), None);
+    }
+
+    #[test]
+    fn test_cross_fade_apply_lerp() {
+        let mut cf = CrossFade::new();
+        let from = [Color::new(0, 0, 0); 4];
+        let target = [Color::new(100, 100, 100); 4];
+        cf.start(&from);
+
+        let blended = cf.apply(&target, 0.5);
+        assert_eq!(blended[0], Color::new(50, 50, 50));
     }
 }

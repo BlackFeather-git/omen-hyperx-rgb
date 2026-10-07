@@ -54,6 +54,10 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
     let mut session_state = sentinel.poll_state();
     let mut lid_blacked_out = false;
 
+    let mut writes_counter: usize = 0;
+    let mut last_telemetry_check = Instant::now();
+    let mut measured_write_rate: usize = 0;
+
     while running.load(Ordering::SeqCst) {
         // 1. Instant Unix Domain Socket IPC (non-blocking, < 0.05ms)
         if let Some(ref l) = listener {
@@ -115,6 +119,14 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
                                 current_state.power_enabled = enabled;
                                 let _ = save_state(&current_state);
                                 let reply = DaemonReply { ok: true, msg: "Power monitor updated".to_string() };
+                                let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
+                            }
+                            DaemonMsg::GetTelemetry => {
+                                let duty = (measured_write_rate as f64 * 10.8 / 1000.0) * 100.0;
+                                let reply = DaemonReply {
+                                    ok: true,
+                                    msg: format!("{} writes/sec ({:.1}% EC duty cycle)", measured_write_rate, duty),
+                                };
                                 let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
                             }
                             DaemonMsg::Stop => {
@@ -286,6 +298,12 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             }
         }
 
+        if last_telemetry_check.elapsed() >= Duration::from_secs(1) {
+            measured_write_rate = writes_counter;
+            writes_counter = 0;
+            last_telemetry_check = Instant::now();
+        }
+
         // Layer 2: Render final composited frame (Cross-Fade interpolation + Dispatch)
         let final_frame = compositor.render(base_colors, modifier_layer_1, None);
 
@@ -294,6 +312,7 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
         if final_frame != last_dispatched {
             let _ = write_zones_atomic(&final_frame);
             last_dispatched = final_frame;
+            writes_counter += 1;
         }
 
         pacer.tick();

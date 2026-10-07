@@ -30,6 +30,7 @@ pub enum DaemonMsg {
     SetPower {
         enabled: bool,
     },
+    GetTelemetry,
     Stop,
     Ping,
 }
@@ -113,4 +114,30 @@ pub fn send_daemon_msg(msg: &DaemonMsg) -> io::Result<DaemonReply> {
 
     serde_json::from_str::<DaemonReply>(&resp)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Failed to parse daemon response: {}", e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ipc_envelope_serialization() {
+        let env = IpcEnvelope {
+            version: IPC_PROTOCOL_VERSION,
+            msg: DaemonMsg::Ping,
+        };
+        let s = serde_json::to_string(&env).unwrap();
+        assert!(s.contains("\"version\":1"));
+        assert!(s.contains("\"type\":\"Ping\""));
+
+        let parsed: IpcEnvelope = serde_json::from_str(&s).unwrap();
+        assert_eq!(parsed.version, 1);
+    }
+
+    #[test]
+    fn test_ipc_envelope_version_check() {
+        let json_v2 = r#"{"version":2,"msg":{"type":"Ping"}}"#;
+        let parsed: IpcEnvelope = serde_json::from_str(json_v2).unwrap();
+        assert_ne!(parsed.version, IPC_PROTOCOL_VERSION);
+    }
 }
