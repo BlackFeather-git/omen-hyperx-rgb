@@ -23,6 +23,7 @@ pub enum UserPresetValue {
         anim_type: String,
         colors: Option<Vec<String>>,
         speed: Option<f64>,
+        direction: Option<String>,
     },
 }
 
