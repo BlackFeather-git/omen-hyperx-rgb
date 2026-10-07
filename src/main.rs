@@ -173,7 +173,6 @@ fn apply_animated_preset(name: &str) {
     }
 
     println!("✓ Applied animated preset '{}' in unified daemon", name);
-    print_status();
 }
 
 fn main() {

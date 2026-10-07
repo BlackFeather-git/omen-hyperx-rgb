@@ -51,6 +51,18 @@ pub fn set_4zones(wasd: &str, left: &str, center: &str, right: &str) -> io::Resu
 }
 
 pub fn read_all_zones() -> io::Result<[String; 4]> {
+    if let Ok(content) = read_node("zones") {
+        let parts: Vec<&str> = content.split_whitespace().collect();
+        if parts.len() == 4 {
+            return Ok([
+                parts[0].to_string(),
+                parts[1].to_string(),
+                parts[2].to_string(),
+                parts[3].to_string(),
+            ]);
+        }
+    }
+
     let wasd = read_node("wasd")?;
     let left = read_node("left")?;
     let center = read_node("center")?;

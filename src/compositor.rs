@@ -15,7 +15,7 @@ impl CrossFade {
         Self {
             from_colors: [Color::new(0, 0, 0); 4],
             start_time: Instant::now(),
-            duration: Duration::from_millis(300),
+            duration: Duration::from_millis(150),
             active: false,
         }
     }
