@@ -39,9 +39,14 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
             let c = Color::lerp(c2, c1, factor).to_hex();
             return [c.clone(), c.clone(), c.clone(), c];
         }
-        "knight-rider" | "ping-pong" => {
+        "knight-rider" => {
             let lead = Color::from_hex("FF0033").unwrap();
             let trail = Color::from_hex("180006").unwrap();
+            return sample_ping_pong_wave(lead, trail, t);
+        }
+        "ping-pong" => {
+            let lead = Color::from_hex("00E5FF").unwrap();
+            let trail = Color::from_hex("090820").unwrap();
             return sample_ping_pong_wave(lead, trail, t);
         }
         "violet-wave" => {
