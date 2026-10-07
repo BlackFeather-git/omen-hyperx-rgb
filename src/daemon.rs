@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::anim::get_anim_frame;
 use crate::cava::{modulate_colors, CavaStream};
 use crate::color::Color;
+use crate::compositor::Compositor;
 use crate::config::{pid_file, restore_last_static};
 use crate::hw::{set_4zones, write_node};
 use crate::ipc::{cleanup_socket, create_socket_listener, DaemonMsg, DaemonReply};
@@ -30,13 +30,21 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
         cava_stream = CavaStream::new().ok();
     }
 
+    let initial_colors = [
+        Color::from_hex(&current_state.colors[0]).unwrap_or(Color::new(0, 0, 0)),
+        Color::from_hex(&current_state.colors[1]).unwrap_or(Color::new(0, 0, 0)),
+        Color::from_hex(&current_state.colors[2]).unwrap_or(Color::new(0, 0, 0)),
+        Color::from_hex(&current_state.colors[3]).unwrap_or(Color::new(0, 0, 0)),
+    ];
+    let mut compositor = Compositor::new(&initial_colors);
+
     let mut prev_ac = is_ac_online();
     let mut in_low_battery_warning = false;
 
     let mut anim_t: f64 = 0.0;
     let mut silent_frames = 0usize;
 
-    let pacer = FramePacer::new(35); // 35 FPS monotonic pacing
+    let pacer = FramePacer::new(60); // 60 FPS smooth pipeline
     let mut last_power_check = Instant::now();
 
     while running.load(Ordering::SeqCst) {
@@ -50,22 +58,21 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
                     if let Ok(msg) = serde_json::from_str::<DaemonMsg>(&line) {
                         match msg {
                             DaemonMsg::SetStatic { colors, preset } => {
+                                compositor.trigger_cross_fade();
                                 current_state.mode = "static".to_string();
                                 current_state.preset = preset;
-                                current_state.colors = colors.clone();
+                                current_state.colors = colors;
                                 let _ = save_state(&current_state);
-                                let _ = set_4zones(&colors[0], &colors[1], &colors[2], &colors[3]);
-                                let reply = DaemonReply { ok: true, msg: "Static colors applied".to_string() };
+                                let reply = DaemonReply { ok: true, msg: "Cross-fading to static colors".to_string() };
                                 let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
                             }
                             DaemonMsg::SetAnimated { preset } => {
+                                compositor.trigger_cross_fade();
                                 current_state.mode = "animated".to_string();
                                 current_state.preset = preset;
                                 anim_t = 0.0;
                                 let _ = save_state(&current_state);
-                                let frame0 = get_anim_frame(&current_state.preset, 0.0);
-                                let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
-                                let reply = DaemonReply { ok: true, msg: "Animated preset applied".to_string() };
+                                let reply = DaemonReply { ok: true, msg: "Cross-fading to animated preset".to_string() };
                                 let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
                             }
                             DaemonMsg::SetCava { enabled } => {
@@ -74,12 +81,7 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
                                     cava_stream = CavaStream::new().ok();
                                 } else {
                                     cava_stream = None;
-                                    let _ = set_4zones(
-                                        &current_state.colors[0],
-                                        &current_state.colors[1],
-                                        &current_state.colors[2],
-                                        &current_state.colors[3],
-                                    );
+                                    compositor.trigger_cross_fade();
                                 }
                                 let _ = save_state(&current_state);
                                 let reply = DaemonReply { ok: true, msg: "CAVA state updated".to_string() };
@@ -107,7 +109,7 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             }
         }
 
-        // 2. Power Monitor Check (every 200ms)
+        // 2. Power Monitor Check (Layer 2 Transient Overrides)
         if current_state.power_enabled && last_power_check.elapsed() > Duration::from_millis(200) {
             last_power_check = Instant::now();
             let ac_now = is_ac_online();
@@ -158,12 +160,19 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             }
         }
 
-        // 3. Audio Reactivity (CAVA Layer)
+        // --- PIPELINE COMPOSITING ---
+        // Layer 0: Evaluate Base Lighting (Theme colors or wave)
+        let base_colors = compositor.eval_layer_0(&current_state, anim_t);
+        if current_state.mode == "animated" {
+            anim_t += 0.03;
+        }
+
+        // Layer 1: Context Modifiers (Adaptive Filter - CAVA audio modulation)
+        let mut modifier_layer_1: Option<[Color; 4]> = None;
         if current_state.cava_enabled {
             if let Some(ref mut stream) = cava_stream {
                 if let Some(amplitudes) = stream.read_latest_frame() {
                     let is_silent = amplitudes[0] == 0 && amplitudes[1] == 0 && amplitudes[2] == 0 && amplitudes[3] == 0;
-
                     if is_silent {
                         silent_frames += 1;
                     } else {
@@ -171,39 +180,29 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
                     }
 
                     if silent_frames < 45 {
-                        let base_colors_hex = if current_state.mode == "animated" {
-                            get_anim_frame(&current_state.preset, anim_t)
-                        } else {
-                            current_state.colors.clone()
-                        };
-                        anim_t += 0.05;
-
-                        let base_c = [
-                            Color::from_hex(&base_colors_hex[0]).unwrap_or(Color::new(224, 179, 255)),
-                            Color::from_hex(&base_colors_hex[1]).unwrap_or(Color::new(179, 107, 255)),
-                            Color::from_hex(&base_colors_hex[2]).unwrap_or(Color::new(106, 44, 255)),
-                            Color::from_hex(&base_colors_hex[3]).unwrap_or(Color::new(43, 15, 107)),
-                        ];
-
-                        let modulated = modulate_colors(&base_c, amplitudes);
-                        let _ = set_4zones(&modulated[0], &modulated[1], &modulated[2], &modulated[3]);
-                        pacer.tick();
-                        continue;
+                        let modulated_hex = modulate_colors(&base_colors, amplitudes);
+                        modifier_layer_1 = Some([
+                            Color::from_hex(&modulated_hex[0]).unwrap_or(base_colors[0]),
+                            Color::from_hex(&modulated_hex[1]).unwrap_or(base_colors[1]),
+                            Color::from_hex(&modulated_hex[2]).unwrap_or(base_colors[2]),
+                            Color::from_hex(&modulated_hex[3]).unwrap_or(base_colors[3]),
+                        ]);
                     }
                 }
             }
         }
 
-        // 4. Render Base Colors (Animated vs Static)
-        if current_state.mode == "animated" {
-            let frame = get_anim_frame(&current_state.preset, anim_t);
-            anim_t += 0.05;
-            let _ = set_4zones(&frame[0], &frame[1], &frame[2], &frame[3]);
-            pacer.tick();
-        } else {
-            // In static mode with no CAVA modulation, sleep longer or wait on pacer
-            thread::sleep(Duration::from_millis(50));
-        }
+        // Layer 2: Render final composited frame (Cross-Fade interpolation + Dispatch)
+        let final_frame = compositor.render(base_colors, modifier_layer_1, None);
+
+        let _ = set_4zones(
+            &final_frame[0].to_hex(),
+            &final_frame[1].to_hex(),
+            &final_frame[2].to_hex(),
+            &final_frame[3].to_hex(),
+        );
+
+        pacer.tick();
     }
 
     cleanup_socket();

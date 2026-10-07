@@ -1,6 +1,7 @@
 mod anim;
 mod cava;
 mod color;
+mod compositor;
 mod config;
 mod daemon;
 mod hw;
@@ -126,8 +127,6 @@ Examples:
 }
 
 fn apply_static_colors(colors: [String; 4], name: &str) {
-    let _ = set_4zones(&colors[0], &colors[1], &colors[2], &colors[3]);
-
     let mut st = load_state();
     st.mode = "static".to_string();
     st.preset = name.to_string();
@@ -135,11 +134,16 @@ fn apply_static_colors(colors: [String; 4], name: &str) {
     let _ = save_state(&st);
     let _ = save_current_static();
 
-    // If daemon is running, notify it immediately via Unix domain socket (< 0.05ms)
-    let _ = send_daemon_msg(&DaemonMsg::SetStatic {
-        colors,
+    // If daemon is running, notify it immediately via Unix domain socket to cross-fade (< 0.05ms)
+    let ipc_res = send_daemon_msg(&DaemonMsg::SetStatic {
+        colors: colors.clone(),
         preset: name.to_string(),
     });
+
+    if ipc_res.is_err() {
+        // Daemon not running: directly write to hardware
+        let _ = set_4zones(&colors[0], &colors[1], &colors[2], &colors[3]);
+    }
 
     println!("✓ Applied static preset '{}'", name);
     print_status();
