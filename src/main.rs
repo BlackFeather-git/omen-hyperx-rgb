@@ -4,6 +4,8 @@ mod color;
 mod config;
 mod daemon;
 mod hw;
+mod ipc;
+mod pacer;
 mod power;
 mod presets;
 mod state;
@@ -16,6 +18,7 @@ use color::Color;
 use config::{is_anim_running, save_current_static, save_user_preset, stop_animation};
 use daemon::start_daemon_if_needed;
 use hw::{is_driver_loaded, read_all_zones, set_4zones, write_node};
+use ipc::{send_daemon_msg, DaemonMsg};
 use presets::get_all_static_presets;
 use state::{load_state, save_state};
 
@@ -128,9 +131,15 @@ fn apply_static_colors(colors: [String; 4], name: &str) {
     let mut st = load_state();
     st.mode = "static".to_string();
     st.preset = name.to_string();
-    st.colors = colors;
+    st.colors = colors.clone();
     let _ = save_state(&st);
     let _ = save_current_static();
+
+    // If daemon is running, notify it immediately via Unix domain socket (< 0.05ms)
+    let _ = send_daemon_msg(&DaemonMsg::SetStatic {
+        colors,
+        preset: name.to_string(),
+    });
 
     println!("✓ Applied static preset '{}'", name);
     print_status();
@@ -146,7 +155,15 @@ fn apply_animated_preset(name: &str) {
     let frame0 = anim::get_anim_frame(name, 0.0);
     let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
 
-    start_daemon_if_needed();
+    // Send IPC message if daemon is running, otherwise spawn daemon
+    let ipc_res = send_daemon_msg(&DaemonMsg::SetAnimated {
+        preset: name.to_string(),
+    });
+
+    if ipc_res.is_err() {
+        start_daemon_if_needed();
+    }
+
     println!("✓ Applied animated preset '{}' in unified daemon", name);
     print_status();
 }
@@ -179,13 +196,16 @@ fn main() {
         if sub == "stop" || sub == "off" || sub == "kill" || (sub == "toggle" && st.cava_enabled) {
             st.cava_enabled = false;
             let _ = save_state(&st);
+            let _ = send_daemon_msg(&DaemonMsg::SetCava { enabled: false });
             // Apply unmodulated active base colors
             let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
             println!("✓ CAVA Audio Reactivity disabled. Steady lighting active.");
         } else {
             st.cava_enabled = true;
             let _ = save_state(&st);
-            start_daemon_if_needed();
+            if send_daemon_msg(&DaemonMsg::SetCava { enabled: true }).is_err() {
+                start_daemon_if_needed();
+            }
             println!("✓ Zero-Lag CAVA Audio Reactivity ENABLED over '{}'!", st.preset);
             println!("  Music will dynamically pulse the active keys in real-time beat sync.");
         }
@@ -200,11 +220,14 @@ fn main() {
         if sub == "stop" || sub == "off" || sub == "kill" || (sub == "toggle" && st.power_enabled) {
             st.power_enabled = false;
             let _ = save_state(&st);
+            let _ = send_daemon_msg(&DaemonMsg::SetPower { enabled: false });
             println!("✓ Power & Battery monitoring disabled.");
         } else {
             st.power_enabled = true;
             let _ = save_state(&st);
-            start_daemon_if_needed();
+            if send_daemon_msg(&DaemonMsg::SetPower { enabled: true }).is_err() {
+                start_daemon_if_needed();
+            }
             println!("✓ Power & Battery monitoring ENABLED in unified daemon.");
         }
         print_status();
@@ -212,6 +235,7 @@ fn main() {
     }
 
     if cmd == "stop" {
+        let _ = send_daemon_msg(&DaemonMsg::Stop);
         stop_animation();
         let mut st = load_state();
         st.mode = "static".to_string();
