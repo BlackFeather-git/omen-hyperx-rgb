@@ -181,22 +181,37 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
                     let c1 = Color::from_hex(&cols[0]).unwrap_or(Color::new(255, 255, 255));
                     let c2 = Color::from_hex(&cols[1]).unwrap_or(Color::new(0, 0, 0));
                     let raw = (scaled_t.sin() + 1.0) / 2.0;
-                    let factor = (0.02 + 0.98 * raw).powf(2.0);
+                    // Stevens' law with anti-cutoff luminance floor so LEDs never drop below driver threshold
+                    let factor = (0.05 + 0.95 * raw).powf(2.0);
                     let c = Color::lerp(c2, c1, factor).to_hex();
                     return [c.clone(), c.clone(), c.clone(), c];
                 } else if cols.len() > 2 {
                     let palette: Vec<Color> = cols.iter().filter_map(|s| Color::from_hex(s).ok()).collect();
                     if palette.len() >= 2 {
-                        let n = palette.len() as f64;
-                        let pos = (scaled_t / std::f64::consts::TAU).rem_euclid(n);
-                        let i0 = pos.floor() as usize % palette.len();
-                        let i1 = (i0 + 1) % palette.len();
-                        let frac = pos - pos.floor();
-                        let target_col = Color::lerp(palette[i0], palette[i1], frac);
-                        let raw = (scaled_t.sin() + 1.0) / 2.0;
-                        let factor = (0.02 + 0.98 * raw).powf(2.0);
-                        let dark_floor = Color::new(0, 0, 0);
-                        let c = Color::lerp(dark_floor, target_col, factor).to_hex();
+                        // Single breath cycle period is 2*PI radians
+                        let cycle_prog = scaled_t / std::f64::consts::TAU;
+                        let k = cycle_prog.floor() as usize;
+                        let phase = scaled_t.rem_euclid(std::f64::consts::TAU);
+
+                        // Smooth cosine wave: 0.0 at trough (phase = 0), 1.0 at peak (phase = PI)
+                        let raw = (1.0 - phase.cos()) / 2.0;
+                        // 8% anti-cutoff luminance floor: LEDs stay gently illuminated, never snapping off
+                        let factor = 0.08 + 0.92 * raw.powf(2.0);
+
+                        // Color selection:
+                        // From phase 0 to PI (rising): 100% current palette color k
+                        // From phase PI to 2*PI (descending into trough): morph from color k to color k+1
+                        let c_curr = palette[k % palette.len()];
+                        let c_next = palette[(k + 1) % palette.len()];
+                        let morph_frac = if phase > std::f64::consts::PI {
+                            let u = (phase - std::f64::consts::PI) / std::f64::consts::PI;
+                            // Smoothstep Hermite bezier morph during descent
+                            u * u * (3.0 - 2.0 * u)
+                        } else {
+                            0.0
+                        };
+                        let target_col = Color::lerp(c_curr, c_next, morph_frac);
+                        let c = target_col.scale(factor).to_hex();
                         return [c.clone(), c.clone(), c.clone(), c];
                     }
                 }
@@ -509,6 +524,21 @@ mod tests {
         for hex in &frame {
             assert_eq!(hex.len(), 6);
             assert!(Color::from_hex(hex).is_ok());
+        }
+    }
+
+    #[test]
+    fn test_breathe_multi_color_anti_cutoff_floor() {
+        // Test nebula-drift through all phases of 2*PI to verify it NEVER drops to 000000
+        for step in 0..100 {
+            let t = (step as f64) * 0.1;
+            let frame = get_anim_frame("nebula-drift", t);
+            for hex in &frame {
+                assert_ne!(hex, "000000", "Multi-color breathe must never blackout to 000000 at t={}", t);
+                let col = Color::from_hex(hex).unwrap();
+                let luminance = col.r as u32 + col.g as u32 + col.b as u32;
+                assert!(luminance >= 10, "Luminance too low: {} at t={}", luminance, t);
+            }
         }
     }
 }
