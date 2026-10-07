@@ -35,10 +35,6 @@ pub fn read_node(node: &str) -> io::Result<String> {
     Ok(content.trim().to_string())
 }
 
-pub fn set_all(hex: &str) -> io::Result<()> {
-    write_node("all", hex)
-}
-
 pub fn set_4zones(wasd: &str, left: &str, center: &str, right: &str) -> io::Result<()> {
     // Fast path: Atomic 4-zone single WMI commit (10.8ms total instead of 43.2ms)
     let payload = format!("{} {} {} {}", wasd, left, center, right);

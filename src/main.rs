@@ -4,6 +4,7 @@ mod color;
 mod compositor;
 mod config;
 mod daemon;
+mod harmonizer;
 mod hw;
 mod ipc;
 mod pacer;
@@ -19,6 +20,7 @@ use anim::ANIM_PRESETS;
 use color::Color;
 use config::{is_anim_running, save_current_static, save_user_preset, stop_animation};
 use daemon::start_daemon_if_needed;
+use harmonizer::{HarmonyMode, PaletteHarmonizer};
 use hw::{is_driver_loaded, read_all_zones, set_4zones, write_node};
 use ipc::{send_daemon_msg, DaemonMsg};
 use presets::get_all_static_presets;
@@ -100,6 +102,7 @@ Usage:
   hyperx-rgb right <hex>              Set Right / Numpad (Zone 3)
   hyperx-rgb <z0> <z1> <z2> <z3>      Set all 4 zones directly
   hyperx-rgb preset <name>            Apply static or animated preset
+  hyperx-rgb gen <mode> <hex>         Ephemeral Algorithmic Generator (analog, comp, triad, split)
   hyperx-rgb save <name>              Save current colors as custom user preset
 
 Dynamic Audio & Power Features:
@@ -120,6 +123,7 @@ Animated Presets:
 Examples:
   hyperx-rgb midnight-violet          # Set favorite static palette
   hyperx-rgb animate violet-wave      # Set traveling purple cascade
+  hyperx-rgb gen triad 7B1FA2         # Procedural ephemeral harmonious generation
   hyperx-rgb cava                     # Enable zero-lag audio visualizer over active colors
   hyperx-rgb cava stop                # Stop audio sync, keep steady lighting
 "#,
@@ -249,6 +253,45 @@ fn main() {
         let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
         println!("✓ Daemon stopped. Restored steady lighting.");
         print_status();
+        return;
+    }
+
+    if cmd == "gen" || cmd == "generate" {
+        if args.len() < 4 {
+            eprintln!("Usage: hyperx-rgb gen <analog|comp|triad|split> <seed_hex>");
+            eprintln!("  Example: hyperx-rgb gen triad 7B1FA2");
+            process::exit(1);
+        }
+
+        let mode_str = &args[2];
+        let mode = match HarmonyMode::from_str(mode_str) {
+            Some(m) => m,
+            None => {
+                eprintln!("Error: Unknown harmony mode '{}'. Available: analog, comp, triad, split", mode_str);
+                process::exit(1);
+            }
+        };
+
+        let seed_col = match Color::from_hex(&args[3]) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Error parsing seed hex '{}': {}", args[3], e);
+                process::exit(1);
+            }
+        };
+
+        let generated = PaletteHarmonizer::generate(mode, &seed_col);
+        let hex_colors = [
+            generated[0].to_hex(),
+            generated[1].to_hex(),
+            generated[2].to_hex(),
+            generated[3].to_hex(),
+        ];
+
+        // Apply ephemerally live to hardware/daemon with smooth cross-fade without overwriting presets.json
+        apply_static_colors(hex_colors, "algorithmic-preview");
+        println!("✦ Algorithmic Harmony Generated ({} mode from #{}):", mode_str, seed_col.to_hex());
+        println!("  To save this palette permanently, run: hyperx-rgb save <custom_name>");
         return;
     }
 
