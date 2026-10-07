@@ -13,6 +13,7 @@ use crate::hw::{set_4zones, write_node};
 use crate::ipc::{cleanup_socket, create_socket_listener, DaemonMsg, DaemonReply};
 use crate::pacer::FramePacer;
 use crate::power::{anim_disconnect_discharge, anim_lightning_connect, get_battery_capacity, is_ac_online};
+use crate::session::SessionSentinel;
 use crate::state::{load_state, save_state};
 
 pub fn run_unified_daemon(running: Arc<AtomicBool>) {
@@ -44,8 +45,14 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
     let mut anim_t: f64 = 0.0;
     let mut silent_frames = 0usize;
 
-    let pacer = FramePacer::new(30); // 30 FPS matched to ACPI EC bus bandwidth (33.3ms period vs 10.8ms EC)
+    let pacer = FramePacer::new(30); // 30 FPS matched to ACPI EC bus bandwidth
     let mut last_power_check = Instant::now();
+    let mut last_session_check = Instant::now();
+
+    let mut sentinel = SessionSentinel::new();
+    let mut lid_closed = false;
+    let mut session_locked = false;
+    let mut gamemode_active = false;
 
     while running.load(Ordering::SeqCst) {
         // 1. Instant Unix Domain Socket IPC (non-blocking, < 0.05ms)
@@ -109,7 +116,23 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             }
         }
 
-        // 2. Power Monitor Check (Layer 2 Transient Overrides)
+        // 2. Session & Hardware Sentinel Check (Lid, Lock Screen, GameMode)
+        if last_session_check.elapsed() > Duration::from_millis(250) {
+            last_session_check = Instant::now();
+            let (is_closed, is_locked, is_game) = sentinel.poll_state();
+            lid_closed = is_closed;
+            session_locked = is_locked;
+            gamemode_active = is_game;
+        }
+
+        // Lid Close Sentinel: Instant microsecond blackout if lid is shut
+        if lid_closed {
+            let _ = set_4zones("000000", "000000", "000000", "000000");
+            thread::sleep(Duration::from_millis(150));
+            continue;
+        }
+
+        // 3. Power Monitor Check (Layer 2 Transient Overrides)
         if current_state.power_enabled && last_power_check.elapsed() > Duration::from_millis(200) {
             last_power_check = Instant::now();
             let ac_now = is_ac_online();
@@ -167,9 +190,28 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             anim_t += 0.03;
         }
 
-        // Layer 1: Context Modifiers (Adaptive Filter - CAVA audio modulation)
+        // Layer 1: Context Modifiers (Adaptive Non-Destructive Filters)
         let mut modifier_layer_1: Option<[Color; 4]> = None;
-        if current_state.cava_enabled {
+
+        if session_locked {
+            // Lock Screen Modifier: 10% low-power ambient breathing of current palette
+            let raw = (anim_t.sin() + 1.0) / 2.0;
+            let factor = (0.02 + 0.12 * raw).powf(1.5);
+            modifier_layer_1 = Some([
+                base_colors[0].scale(factor),
+                base_colors[1].scale(factor),
+                base_colors[2].scale(factor),
+                base_colors[3].scale(factor),
+            ]);
+        } else if gamemode_active {
+            // GameMode Modifier: WASD boosted by +35%, peripheral zones softened by -50%
+            modifier_layer_1 = Some([
+                base_colors[0].boost_vibrancy(),
+                base_colors[1].scale(0.50),
+                base_colors[2].scale(0.50),
+                base_colors[3].scale(0.50),
+            ]);
+        } else if current_state.cava_enabled {
             if let Some(ref mut stream) = cava_stream {
                 if let Some(amplitudes) = stream.read_latest_frame() {
                     let is_silent = amplitudes[0] == 0 && amplitudes[1] == 0 && amplitudes[2] == 0 && amplitudes[3] == 0;

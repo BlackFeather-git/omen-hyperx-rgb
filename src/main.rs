@@ -9,6 +9,7 @@ mod ipc;
 mod pacer;
 mod power;
 mod presets;
+mod session;
 mod state;
 
 use std::env;
