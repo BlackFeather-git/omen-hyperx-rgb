@@ -113,6 +113,7 @@ fn print_help() {
 
 Usage:
   hyperx-rgb status                   Show live RGB status, CAVA sync, & battery telemetry
+  hyperx-rgb list                     Browse all presets in an interactive scrollable color catalog
   hyperx-rgb restore                  Instantly restore active state (< 1ms, for sleep hook)
   hyperx-rgb all <hex>                Set all zones to solid color
   hyperx-rgb wasd <hex>               Set WASD keys (Zone 0)
@@ -157,6 +158,170 @@ Examples:
         custom_static_str,
         custom_anims_str
     );
+}
+
+fn print_presets_catalog() {
+    let mut out = String::new();
+    out.push_str("\x1b[1;36m=== HP OMEN / HyperX RGB Preset Catalog ===\x1b[0m\n\n");
+
+    // 1. Built-in Static Presets
+    out.push_str("\x1b[1;35m┌── 🎨 SIGNATURE STATIC PRESETS ──────────────────────────────────────────────┐\x1b[0m\n");
+    for (name, p) in presets::BUILTIN_STATIC {
+        let c_wasd = Color::from_hex(p.wasd).unwrap_or(Color::new(0, 0, 0));
+        let c_left = Color::from_hex(p.left).unwrap_or(Color::new(0, 0, 0));
+        let c_center = Color::from_hex(p.center).unwrap_or(Color::new(0, 0, 0));
+        let c_right = Color::from_hex(p.right).unwrap_or(Color::new(0, 0, 0));
+
+        let blocks = format!(
+            "{}{}{}{}",
+            c_wasd.to_ansi_block(),
+            c_left.to_ansi_block(),
+            c_center.to_ansi_block(),
+            c_right.to_ansi_block()
+        );
+        out.push_str(&format!(
+            "  \x1b[1m{:<18}\x1b[0m {}  \x1b[2m#{:<6} #{:<6} #{:<6} #{:<6}\x1b[0m\n",
+            name, blocks, p.wasd, p.left, p.center, p.right
+        ));
+    }
+
+    // 2. Custom User Static Presets
+    let user_statics = config::load_user_static_presets();
+    if !user_statics.is_empty() {
+        let mut sorted_keys: Vec<_> = user_statics.keys().collect();
+        sorted_keys.sort();
+        out.push_str("\n\x1b[1;34m┌── 👤 CUSTOM USER STATIC PRESETS (~/.config/hyperx-rgb/presets.json) ───────┐\x1b[0m\n");
+        for k in sorted_keys {
+            let cols = &user_statics[k];
+            let c0 = Color::from_hex(&cols[0]).unwrap_or(Color::new(0, 0, 0));
+            let c1 = Color::from_hex(&cols[1]).unwrap_or(Color::new(0, 0, 0));
+            let c2 = Color::from_hex(&cols[2]).unwrap_or(Color::new(0, 0, 0));
+            let c3 = Color::from_hex(&cols[3]).unwrap_or(Color::new(0, 0, 0));
+            let blocks = format!(
+                "{}{}{}{}",
+                c0.to_ansi_block(),
+                c1.to_ansi_block(),
+                c2.to_ansi_block(),
+                c3.to_ansi_block()
+            );
+            out.push_str(&format!(
+                "  \x1b[1m{:<18}\x1b[0m {}  \x1b[2m#{:<6} #{:<6} #{:<6} #{:<6}\x1b[0m\n",
+                k, blocks, cols[0], cols[1], cols[2], cols[3]
+            ));
+        }
+    }
+
+    // 3. Built-in Animated Presets
+    out.push_str("\n\x1b[1;32m┌── 🌊 BUILT-IN KINEMATIC ANIMATIONS ────────────────────────────────────────┐\x1b[0m\n");
+    let builtin_descriptions = [
+        ("violet-wave", "wave [LTR]", "Traveling purple cascade across 4 physical zones"),
+        ("neon-stream", "wave [LTR]", "Electric Cyan -> Royal Violet -> Cyber Magenta stream"),
+        ("center-ripple", "wave [radial]", "Outward radial ripple expanding from Center cluster"),
+        ("cyber-wave", "wave [LTR]", "Cyan to hot pink smooth spatial oscillation"),
+        ("matrix-rain", "wave [LTR]", "Digital rain cascade in matrix emerald"),
+        ("fire-pulse", "wave [LTR]", "Traveling molten ember fire cascade"),
+        ("aurora", "wave [LTR]", "Arctic borealis multi-hue color wash"),
+        ("rainbow-wave", "wave [procedural]", "Continuous 360-degree HSV spectrum traveling wave"),
+        ("breathe-violet", "breathe", "Stevens' law power-gamma breathing in royal purple"),
+        ("breathe-fuchsia", "breathe", "Stevens' law power-gamma breathing in neon fuchsia"),
+        ("solar-flare", "breathe", "Molten amber-gold organic Stevens' breathing"),
+        ("heartbeat", "pulse [EKG]", "Cardiac lub-dub double-pulse with resting diastole"),
+        ("knight-rider", "beam [oscillate]", "Pure scarlet oscillating laser beam"),
+        ("ping-pong", "beam [oscillate]", "Cyan neon oscillating spatial pulse"),
+    ];
+    for (name, kind, desc) in builtin_descriptions {
+        out.push_str(&format!(
+            "  \x1b[1m{:<18}\x1b[0m \x1b[33m{:<18}\x1b[0m {}\n",
+            name, kind, desc
+        ));
+    }
+
+    // 4. Custom User Animated Presets
+    let all_user = config::load_all_user_presets();
+    let mut custom_anims = Vec::new();
+    for (k, v) in all_user {
+        if let config::UserPresetValue::Animated { anim_type, colors, speed: _, direction, curve, keyframes } = v {
+            custom_anims.push((k, anim_type, colors, direction, curve, keyframes));
+        }
+    }
+    if !custom_anims.is_empty() {
+        custom_anims.sort_by(|a, b| a.0.cmp(&b.0));
+        out.push_str("\n\x1b[1;35m┌── 🦋 CUSTOM ANIMATIONS & CHOREOGRAPHIES (~/.config/hyperx-rgb/presets.json) ┐\x1b[0m\n");
+        for (name, anim_type, cols, dir, curve, kfs) in custom_anims {
+            let type_str = if anim_type == "wave" {
+                let dir_s = dir.as_deref().unwrap_or("ltr").to_uppercase();
+                let curve_s = curve.as_deref().unwrap_or("linear");
+                format!("wave [{}: {}]", dir_s, curve_s)
+            } else if anim_type == "breathe" {
+                let count = cols.as_ref().map(|c| c.len()).unwrap_or(0);
+                format!("breathe [{} cols]", count)
+            } else if anim_type == "sequence" || anim_type == "keyframes" {
+                let count = kfs.as_ref().map(|k| k.len()).unwrap_or(0);
+                let curve_s = curve.as_deref().unwrap_or("cubic");
+                format!("sequence [{} steps: {}]", count, curve_s)
+            } else {
+                anim_type.clone()
+            };
+
+            // Swatches preview if colors are present
+            let swatches = if let Some(ref c_list) = cols {
+                let mut s_buf = String::new();
+                for hex in c_list.iter().take(8) {
+                    if let Ok(c) = Color::from_hex(hex) {
+                        s_buf.push_str(&c.to_ansi_block());
+                    }
+                }
+                if c_list.len() > 8 {
+                    s_buf.push_str("…");
+                }
+                s_buf
+            } else if let Some(ref k_list) = kfs {
+                let mut s_buf = String::new();
+                for kf in k_list.iter().take(4) {
+                    if let Some(first_hex) = kf.zones.first() {
+                        if let Ok(c) = Color::from_hex(first_hex) {
+                            s_buf.push_str(&c.to_ansi_block());
+                        }
+                    }
+                }
+                s_buf
+            } else {
+                String::new()
+            };
+
+            out.push_str(&format!(
+                "  \x1b[1m{:<18}\x1b[0m \x1b[33m{:<24}\x1b[0m {}\n",
+                name, type_str, swatches
+            ));
+        }
+    }
+
+    out.push_str("\n\x1b[2mUsage: hyperx-rgb <preset>  |  hyperx-rgb animate <preset>\x1b[0m\n");
+
+    print_catalog_paginated(&out);
+}
+
+fn print_catalog_paginated(content: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) == 1 };
+    if is_tty {
+        if let Ok(mut child) = Command::new("less")
+            .arg("-R")
+            .arg("-F")
+            .arg("-X")
+            .stdin(Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(content.as_bytes());
+            }
+            let _ = child.wait();
+            return;
+        }
+    }
+    print!("{}", content);
 }
 
 fn apply_static_colors(colors: [String; 4], name: &str) {
@@ -279,6 +444,11 @@ fn main() {
         let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
         println!("✓ Daemon stopped. Restored steady lighting.");
         print_status();
+        return;
+    }
+
+    if cmd == "list" || cmd == "ls" || cmd == "presets" {
+        print_presets_catalog();
         return;
     }
 
