@@ -44,7 +44,7 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
     let mut anim_t: f64 = 0.0;
     let mut silent_frames = 0usize;
 
-    let pacer = FramePacer::new(60); // 60 FPS smooth pipeline
+    let pacer = FramePacer::new(30); // 30 FPS matched to ACPI EC bus bandwidth (33.3ms period vs 10.8ms EC)
     let mut last_power_check = Instant::now();
 
     while running.load(Ordering::SeqCst) {

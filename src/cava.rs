@@ -15,17 +15,17 @@ pub fn ensure_cava_config() -> io::Result<PathBuf> {
     let path = cava_config_path();
     fs::create_dir_all(get_config_dir())?;
 
-    // Zero-lag, beat-synchronized CAVA configuration:
-    // - Framerate: 35 FPS (matches the physical ~10.8ms EC ACPI latch cycle)
-    // - Monstercat: 0 (no sliding filter lag)
-    // - Noise reduction: 0 (immediate transient reaction to kicks & snares)
-    // - Gravity: 160 (snappy organic decay)
-    let config_content = r#"# CAVA 4-Zone RGB Keyboard Visualizer Configuration - Zero Lag
+    // CAVA 2.0 4-Band Graphic Equaliser:
+    // Zone 0 (WASD):   Sub-bass rumble (kick drums, 808s, low sweeps: 20 Hz – 120 Hz)
+    // Zone 1 (Left):   Mid-bass & Snare punch (120 Hz – 500 Hz)
+    // Zone 2 (Center): Midrange vocals & lead synths (500 Hz – 3000 Hz)
+    // Zone 3 (Right):  Treble & High sparkle (3000 Hz – 16000 Hz)
+    let config_content = r#"# CAVA 2.0 4-Band Graphic Equaliser for HP OMEN / HyperX 4-Zone RGB
 [general]
-framerate = 35
+framerate = 30
 bars = 4
-lower_cutoff_freq = 30
-higher_cutoff_freq = 15000
+lower_cutoff_freq = 20
+higher_cutoff_freq = 16000
 
 [input]
 method = pulse
@@ -40,13 +40,13 @@ bit_format = 8bit
 [smoothing]
 noise_reduction = 0
 monstercat = 0
-gravity = 160
+gravity = 140
 
 [eq]
 1 = 1.0
-2 = 1.8
-3 = 2.8
-4 = 3.8
+2 = 1.6
+3 = 2.4
+4 = 3.2
 "#;
     fs::write(&path, config_content)?;
     Ok(path)
@@ -74,7 +74,6 @@ impl CavaStream {
             io::Error::new(io::ErrorKind::Other, "Could not capture cava stdout")
         })?;
 
-        // Set stdout pipe to NON-BLOCKING mode so we can drain stale queued frames
         unsafe {
             let fd = stdout.as_raw_fd();
             let flags = libc::fcntl(fd, libc::F_GETFL, 0);
@@ -88,16 +87,14 @@ impl CavaStream {
         })
     }
 
-    /// Drains the OS pipe completely and returns ONLY the most recent 4-byte audio frame.
-    /// This prevents ANY buffer queue buildup, guaranteeing zero latency.
+    /// Drains the OS pipe non-blockingly and returns the latest unbuffered 4-band audio frame.
     pub fn read_latest_frame(&mut self) -> Option<[u8; 4]> {
         let mut temp = [0u8; 1024];
         let mut latest_chunk = None;
 
-        // Drain all accumulated bytes from the pipe
         loop {
             match self.stdout.read(&mut temp) {
-                Ok(0) => break, // EOF
+                Ok(0) => break,
                 Ok(n) => {
                     if n >= 4 {
                         let rem = n % 4;
@@ -119,7 +116,6 @@ impl CavaStream {
             self.last_frame = f;
             Some(f)
         } else {
-            // No new data in pipe; return last known frame
             Some(self.last_frame)
         }
     }
@@ -132,8 +128,11 @@ impl Drop for CavaStream {
     }
 }
 
-/// Modulate base colors by audio amplitudes:
-/// - If audio is active, dynamically pulses the user's active colors to the beat!
+/// Modulate base colors with 4-Band Equaliser & Harmonic Color Bloom:
+/// - Zone 0 (WASD): Sub-bass rumble (20 Hz – 120 Hz) with Harmonic Bloom on heavy drops
+/// - Zone 1 (Left): Mid-bass & Snare punch (120 Hz – 500 Hz)
+/// - Zone 2 (Center): Midrange vocals & lead synths (500 Hz – 3000 Hz)
+/// - Zone 3 (Right): Treble & High sparkle (3000 Hz – 16000 Hz)
 pub fn modulate_colors(
     base: &[Color; 4],
     raw_amplitudes: [u8; 4],
@@ -142,12 +141,19 @@ pub fn modulate_colors(
 
     for i in 0..4 {
         let amp = raw_amplitudes[i] as f64 / 255.0;
-        // Non-linear power curve: powf(0.55) gives explosive kick drum beats
         let factor = amp.clamp(0.0, 1.0).powf(0.55);
 
         // Subdued baseline so keys have ambient glow between beats
         let min_c = base[i].scale(0.12);
-        let color = Color::lerp(min_c, base[i], factor);
+        let mut target_c = base[i];
+
+        // Harmonic Color Bloom: When sub-bass (Zone 0) or punch (Zone 1) peaks above 80%,
+        // bloom toward high-energy saturation before settling back to base tone
+        if (i == 0 || i == 1) && amp > 0.80 {
+            target_c = target_c.boost_vibrancy();
+        }
+
+        let color = Color::lerp(min_c, target_c, factor);
         out[i] = color.to_hex();
     }
 

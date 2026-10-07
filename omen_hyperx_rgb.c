@@ -222,17 +222,10 @@ static int apply_lighting(void)
 		packet[pos + 2] = zones[i].b;
 	}
 
-	pr_info("apply: Committing Subcmd 11 (b=%u): %*ph\n",
-		current_brightness, 20, packet);
-
+	/* Quiet apply for high framerate animations: no syslog spam */
 	ret = hp_wmi_perform_query(11, HPWMI_FOURZONE, packet, 128, 4);
-	pr_info("apply: Subcmd 11 commit ret=%d\n", ret);
-
 	return ret;
 }
-
-
-
 
 /* Parse 6-char hex RRGGBB */
 static int parse_hex_color(const char *buf, struct rgb_color *col)
@@ -249,6 +242,38 @@ static int parse_hex_color(const char *buf, struct rgb_color *col)
 	col->b = val & 0xFF;
 	return 0;
 }
+
+/* Sysfs: zones - atomic 4-zone write "RRGGBB RRGGBB RRGGBB RRGGBB" in 1 single WMI call */
+static ssize_t zones_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sprintf(buf, "#%02X%02X%02X #%02X%02X%02X #%02X%02X%02X #%02X%02X%02X\n",
+		       zones[0].r, zones[0].g, zones[0].b,
+		       zones[1].r, zones[1].g, zones[1].b,
+		       zones[2].r, zones[2].g, zones[2].b,
+		       zones[3].r, zones[3].g, zones[3].b);
+}
+
+static ssize_t zones_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+	char h0[16], h1[16], h2[16], h3[16];
+	struct rgb_color c0, c1, c2, c3;
+
+	if (sscanf(buf, "%15s %15s %15s %15s", h0, h1, h2, h3) != 4)
+		return -EINVAL;
+
+	if (parse_hex_color(h0, &c0) || parse_hex_color(h1, &c1) ||
+	    parse_hex_color(h2, &c2) || parse_hex_color(h3, &c3))
+		return -EINVAL;
+
+	zones[0] = c0;
+	zones[1] = c1;
+	zones[2] = c2;
+	zones[3] = c3;
+
+	apply_lighting();
+	return count;
+}
+static DEVICE_ATTR_RW(zones);
 
 /* Sysfs: all */
 static ssize_t all_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -412,6 +437,7 @@ static ssize_t mode_status_show(struct device *dev, struct device_attribute *att
 static DEVICE_ATTR_RO(mode_status);
 
 static struct attribute *omen_rgb_attrs[] = {
+	&dev_attr_zones.attr,
 	&dev_attr_all.attr,
 	&dev_attr_zone0.attr,
 	&dev_attr_zone1.attr,
