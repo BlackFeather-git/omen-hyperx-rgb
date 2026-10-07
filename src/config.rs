@@ -13,6 +13,14 @@ pub struct StaticState {
     pub right: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Keyframe {
+    pub at: f64,
+    pub zones: Vec<String>,
+    #[serde(default)]
+    pub ease: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UserPresetValue {
@@ -24,6 +32,8 @@ pub enum UserPresetValue {
         colors: Option<Vec<String>>,
         speed: Option<f64>,
         direction: Option<String>,
+        curve: Option<String>,
+        keyframes: Option<Vec<Keyframe>>,
     },
 }
 
