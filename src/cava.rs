@@ -176,6 +176,7 @@ fn get_amp_lut() -> &'static [f64; 256] {
 }
 
 /// Smoothstep hermite curve between edge0 and edge1
+#[allow(dead_code)]
 fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -183,13 +184,15 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 
 /// Quantizes an 8-bit color channel to 32 discrete perceptual steps,
 /// preserving 255 at the ceiling and snapping micro-fluctuations so dirty-zone suppression fires.
+#[allow(dead_code)]
 #[inline(always)]
 fn quantize_channel(c: u8) -> u8 {
     (c & 0xF8) | (c >> 5)
 }
 
-/// Modulate base colors with 4-Band Equaliser & Harmonic Color Bloom:
-/// Output is quantized into 32 discrete perceptual bins to ensure dirty-zone skip triggers during steady music.
+/// Modulate base colors with 4-Band Equaliser:
+/// Smooth analog interpolation preserves full 256-level gradient fidelity and true preset color tones,
+/// with zero stepped jumping or color distortion.
 pub fn modulate_colors(
     base: &[Color; 4],
     raw_amplitudes: [u8; 4],
@@ -200,27 +203,13 @@ pub fn modulate_colors(
     for i in 0..4 {
         let raw = raw_amplitudes[i];
         let factor = lut[raw as usize];
-        let amp = raw as f64 / 255.0;
 
-        // Subdued baseline so keys have ambient glow between beats
-        let min_c = base[i].scale(0.12);
-        let mut target_c = base[i];
+        // Ambient floor so keys remain gently illuminated between beats (15% ambient floor)
+        let min_c = base[i].scale(0.15);
+        let target_c = base[i];
 
-        // Harmonic Color Bloom: Smoothly blend toward high vibrancy on intense drops (70% - 90%)
-        if i == 0 || i == 1 {
-            let bloom = smoothstep(0.70, 0.90, amp);
-            if bloom > 0.0 {
-                let vibrant = target_c.boost_vibrancy();
-                target_c = Color::lerp(target_c, vibrant, bloom);
-            }
-        }
-
-        let blended = Color::lerp(min_c, target_c, factor);
-        out[i] = Color::new(
-            quantize_channel(blended.r),
-            quantize_channel(blended.g),
-            quantize_channel(blended.b),
-        );
+        // Buttery-smooth analog transition across all 256 levels
+        out[i] = Color::lerp(min_c, target_c, factor);
     }
 
     out

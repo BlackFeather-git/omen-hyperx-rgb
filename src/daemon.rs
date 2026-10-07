@@ -172,10 +172,13 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
 
         // Adaptive Dynamic Frame Pacer:
         // - Lock screen ambient breathing: 10 FPS (saves battery & EC cycles)
+        // - CAVA Audio Reactive sync: ALWAYS 30 FPS (real-time zero-lag beat synchronization)
         // - On battery discharging: 15 FPS (halves EC workload to 16.2%)
         // - On AC connected: 30 FPS (33.3ms cadence with 22.5ms idle margin)
         let target_fps = if session_state.locked {
             10
+        } else if current_state.cava_enabled {
+            30
         } else if !prev_ac {
             15
         } else {
