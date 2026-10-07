@@ -9,8 +9,8 @@ cli:
 	cargo build --release
 
 install: cli
-	sudo cp target/release/omen-rgb /usr/local/bin/omen-rgb
-	sudo chmod 755 /usr/local/bin/omen-rgb
+	sudo install -m 755 target/release/hyperx-rgb /usr/local/bin/hyperx-rgb
+	sudo ln -sf /usr/local/bin/hyperx-rgb /usr/local/bin/omen-rgb
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) clean

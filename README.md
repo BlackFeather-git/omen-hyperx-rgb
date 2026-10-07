@@ -29,7 +29,7 @@ Through hardware reverse-engineering of Board ID `8EDC` (BIOS `F.06`), we discov
                    │ Direct sysfs TrueColor Hex I/O (< 0.1ms)
                    │
 ┌──────────────────┴────────────────────────────────────────────────────────┐
-│                   omen-rgb (Rust v2.2 Native Binary: 564 KB)             │
+│                   hyperx-rgb (Rust v3.0 Native Binary: 559 KB)           │
 │                                                                           │
 │  [ Layer 0: Base Lighting ]   [ Layer 1: Zero-Lag CAVA ]  [ Layer 2: Power Events ] │
 │  • Static Palettes            • 35 FPS Unbuffered FFT     • Charger Lightning Arc  │
@@ -40,7 +40,7 @@ Through hardware reverse-engineering of Board ID `8EDC` (BIOS `F.06`), we discov
 
 * **Kernel Driver:** Lightweight C module (`omen_hyperx_rgb.c`) exposing sysfs attributes with non-root permissions via Triple-Lock architecture (`systemd-tmpfiles`, udev, systemd boot service).
 * **DKMS Autoload:** Recompiles automatically on kernel updates (`7.2.x-cachyos`, LLVM/Clang).
-* **Unified Userspace Engine:** Single native compiled Rust binary (`564 KB`), zero garbage collection, `< 1.8 MB` RAM footprint.
+* **Unified Userspace Engine:** Single native compiled Rust binary (`559 KB`), zero garbage collection, `< 1.8 MB` RAM footprint.
 * **Hardware Backlight Control:** Physical `Fn + F9` key (or `F9` with BIOS Fn-lock) toggles hardware EC PWM brightness directly (Off -> 50% -> 100%).
 
 ---
@@ -69,16 +69,16 @@ The keyboard consists of 4 physical illumination clusters:
 
 ```bash
 # Set all 4 zones in one shot (WASD, Left, Center, Right)
-omen-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
+hyperx-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
 
 # Set an individual zone
-omen-rgb wasd FF0055      # Hot pink WASD
-omen-rgb left 00FFFF      # Electric cyan left flank
-omen-rgb center 6A2CFF    # Deep violet center
-omen-rgb right 090820     # Dark navy numpad
+hyperx-rgb wasd FF0055      # Hot pink WASD
+hyperx-rgb left 00FFFF      # Electric cyan left flank
+hyperx-rgb center 6A2CFF    # Deep violet center
+hyperx-rgb right 090820     # Dark navy numpad
 
 # Set the entire keyboard to a single solid color
-omen-rgb all 00FFFF       # or simply: omen-rgb 00FFFF
+hyperx-rgb all 00FFFF       # or simply: hyperx-rgb 00FFFF
 ```
 
 ### 2. Built-in Static Presets
@@ -86,50 +86,50 @@ omen-rgb all 00FFFF       # or simply: omen-rgb 00FFFF
 Apply any curated palette directly:
 
 ```bash
-omen-rgb midnight-violet  # Raven's Favorite: Lilac -> Medium Violet -> Royal -> Midnight
-omen-rgb neon-fuchsia     # Cyber Fuchsia & Electric Purple
-omen-rgb cyberpunk        # Cyan, Neon Magenta, Deep Violet, Yellow
-omen-rgb matrix           # Terminal Green Phosphor
-omen-rgb tokyo-night      # Storm Blue, Soft Purple, Soft Coral
-omen-rgb synthwave        # Neon Pink, Light Blue, Mint, Purple
-omen-rgb catppuccin       # Mocha Pastel Palette
-omen-rgb nord             # Arctic Blue & Frost
-omen-rgb dracula          # Vampire Pink, Cyan, Purple, Green
-omen-rgb fire             # Gold, Amber, Orange, Crimson
-omen-rgb ice              # White, Ice Blue, Deep Azure
-omen-rgb deep-ocean       # Cyan to Abyss Navy
-omen-rgb emerald          # Mint to Deep Forest
-omen-rgb blood            # Searing Crimson Fade
+hyperx-rgb midnight-violet  # Raven's Favorite: Lilac -> Medium Violet -> Royal -> Midnight
+hyperx-rgb neon-fuchsia     # Cyber Fuchsia & Electric Purple
+hyperx-rgb cyberpunk        # Cyan, Neon Magenta, Deep Violet, Yellow
+hyperx-rgb matrix           # Terminal Green Phosphor
+hyperx-rgb tokyo-night      # Storm Blue, Soft Purple, Soft Coral
+hyperx-rgb synthwave        # Neon Pink, Light Blue, Mint, Purple
+hyperx-rgb catppuccin       # Mocha Pastel Palette
+hyperx-rgb nord             # Arctic Blue & Frost
+hyperx-rgb dracula          # Vampire Pink, Cyan, Purple, Green
+hyperx-rgb fire             # Gold, Amber, Orange, Crimson
+hyperx-rgb ice              # White, Ice Blue, Deep Azure
+hyperx-rgb deep-ocean       # Cyan to Abyss Navy
+hyperx-rgb emerald          # Mint to Deep Forest
+hyperx-rgb blood            # Searing Crimson Fade
 ```
 
 ### 3. Animated Presets (Smooth Background Daemons)
 
 ```bash
-omen-rgb animate violet-wave    # Purple cascade traveling across zones 0 -> 1 -> 2 -> 3
-omen-rgb animate breathe-violet # Ethereal violet breathing pulse
-omen-rgb animate breathe-fuchsia# High-contrast fuchsia pulse
-omen-rgb animate cyber-wave     # Cyan <-> Pink phase-shifting wave
-omen-rgb animate matrix-rain    # Digital green pulse
-omen-rgb animate fire-pulse     # Traveling flame gradient
-omen-rgb animate aurora         # Ethereal mint -> cyan -> lavender wave
-omen-rgb animate rainbow-wave   # Continuous full-spectrum sine cascade
+hyperx-rgb animate violet-wave    # Purple cascade traveling across zones 0 -> 1 -> 2 -> 3
+hyperx-rgb animate breathe-violet # Ethereal violet breathing pulse
+hyperx-rgb animate breathe-fuchsia# High-contrast fuchsia pulse
+hyperx-rgb animate cyber-wave     # Cyan <-> Pink phase-shifting wave
+hyperx-rgb animate matrix-rain    # Digital green pulse
+hyperx-rgb animate fire-pulse     # Traveling flame gradient
+hyperx-rgb animate aurora         # Ethereal mint -> cyan -> lavender wave
+hyperx-rgb animate rainbow-wave   # Continuous full-spectrum sine cascade
 
 # Stop animation & return to static
-omen-rgb stop
+hyperx-rgb stop
 ```
 
 ---
 
-## 🎵 Zero-Lag CAVA Audio Visualizer (`omen-rgb cava`)
+## 🎵 Zero-Lag CAVA Audio Visualizer (`hyperx-rgb cava`)
 
 The Rust engine connects directly to PipeWire via a dedicated zero-lag CAVA audio pipeline:
 
 ```bash
 # Toggle CAVA audio reactivity ON
-omen-rgb cava
+hyperx-rgb cava
 
 # Turn off audio reactivity (returns to steady lighting)
-omen-rgb cava stop
+hyperx-rgb cava stop
 ```
 
 ### How It Works:
@@ -147,8 +147,8 @@ The unified daemon continuously monitors power transitions:
 
 ```bash
 # Power monitoring is enabled by default inside the daemon:
-omen-rgb monitor on
-omen-rgb monitor off
+hyperx-rgb monitor on
+hyperx-rgb monitor off
 ```
 
 1. **Charger Connected (⚡ AC In):**
@@ -169,10 +169,10 @@ omen-rgb monitor off
 Unlike Windows (which flashes default rainbow for 10 seconds on wake while waiting for bloatware), this system features instant hardware persistence:
 
 * **Cold Boot / Reboot:**
-  * Enabled via `/etc/systemd/system/omen-rgb-boot.service`.
+  * Enabled via `/etc/systemd/system/hyperx-rgb-boot.service`.
   * As soon as systemd loads kernel modules, your active preset (`midnight-violet`) is restored before the login screen appears.
 * **Sleep / Suspend:**
-  * Controlled by `/usr/lib/systemd/system-sleep/omen-rgb`.
+  * Controlled by `/usr/lib/systemd/system-sleep/hyperx-rgb`.
   * **Screen closes:** Instant LED blackout in `0.01 ms`.
   * **Screen opens:** Instant hardware restore `< 1 ms` before the LCD backlight turns on.
 
@@ -184,7 +184,7 @@ You can add custom color palettes in two ways:
 
 ### Method A: Quick JSON Presets (Zero Compilation Needed)
 
-Open or edit `~/.config/omen-rgb/presets.json` in your favorite editor:
+Open or edit `~/.config/hyperx-rgb/presets.json` in your favorite editor:
 
 ```json
 {
@@ -205,13 +205,13 @@ Open or edit `~/.config/omen-rgb/presets.json` in your favorite editor:
 
 Or dial in the colors live and save directly from the terminal:
 ```bash
-omen-rgb FF71CE 01CDFE 05FFA1 B967FF
-omen-rgb save my-synthwave
+hyperx-rgb FF71CE 01CDFE 05FFA1 B967FF
+hyperx-rgb save my-synthwave
 ```
 
 Your preset is immediately available:
 ```bash
-omen-rgb my-synthwave
+hyperx-rgb my-synthwave
 ```
 
 ---
@@ -252,7 +252,7 @@ make
 # Build optimized release CLI (526 KB)
 make cli
 
-# Install kernel module + binary to /usr/local/bin/omen-rgb
+# Install kernel module + binary to /usr/local/bin/hyperx-rgb
 sudo make install
 ```
 
@@ -265,7 +265,7 @@ omen-hyperx-rgb/
 ├── 99-omen-hyperx-rgb.rules # Udev non-root permissions
 ├── omen_hyperx_rgb.c        # Low-level WMI Subcmd 11 Linux kernel driver
 ├── legacy/
-│   └── omen-rgb.py          # Preserved legacy Python prototype
+│   └── hyperx-rgb.py          # Preserved legacy Python prototype
 └── src/
     ├── main.rs              # CLI command router & argument parser
     ├── hw.rs                # Direct sysfs TrueColor file I/O

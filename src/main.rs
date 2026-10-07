@@ -62,7 +62,7 @@ fn print_status() {
     let ac = if power::is_ac_online() { "AC Connected (⚡)" } else { "Battery (🔋)" };
     let bat = power::get_battery_capacity();
 
-    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v2.2) ===\x1b[0m");
+    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v3.0) ===\x1b[0m");
     println!("  \x1b[1mUnified Daemon:     \x1b[0m {}", daemon_str);
     println!("  \x1b[1mActive Preset/Mode: \x1b[0m {} ({})", st.preset, st.mode);
     println!("  \x1b[1mCAVA Audio Sync:    \x1b[0m {}", cava_str);
@@ -83,28 +83,28 @@ fn print_help() {
     let a_str = ANIM_PRESETS.join(", ");
 
     println!(
-        r#"omen-rgb 2.2 (Rust) - Unified Dynamic 4-Zone RGB Controller
+        r#"hyperx-rgb 3.0 (Rust) - Unified Dynamic 4-Zone RGB Controller
 
 Usage:
-  omen-rgb status                   Show live RGB status, CAVA sync, & battery telemetry
-  omen-rgb restore                  Instantly restore active state (< 1ms, for sleep hook)
-  omen-rgb all <hex>                Set all zones to solid color
-  omen-rgb wasd <hex>               Set WASD keys (Zone 0)
-  omen-rgb left <hex>               Set Left cluster (Zone 1)
-  omen-rgb center <hex>             Set Center cluster (Zone 2)
-  omen-rgb right <hex>              Set Right / Numpad (Zone 3)
-  omen-rgb <z0> <z1> <z2> <z3>      Set all 4 zones directly
-  omen-rgb preset <name>            Apply static or animated preset
-  omen-rgb save <name>              Save current colors as custom user preset
+  hyperx-rgb status                   Show live RGB status, CAVA sync, & battery telemetry
+  hyperx-rgb restore                  Instantly restore active state (< 1ms, for sleep hook)
+  hyperx-rgb all <hex>                Set all zones to solid color
+  hyperx-rgb wasd <hex>               Set WASD keys (Zone 0)
+  hyperx-rgb left <hex>               Set Left cluster (Zone 1)
+  hyperx-rgb center <hex>             Set Center cluster (Zone 2)
+  hyperx-rgb right <hex>              Set Right / Numpad (Zone 3)
+  hyperx-rgb <z0> <z1> <z2> <z3>      Set all 4 zones directly
+  hyperx-rgb preset <name>            Apply static or animated preset
+  hyperx-rgb save <name>              Save current colors as custom user preset
 
 Dynamic Audio & Power Features:
-  omen-rgb cava                     Toggle Zero-Lag CAVA Audio Reactivity ON (pulses active preset)
-  omen-rgb cava stop                Turn off audio reactivity (returns to steady preset)
-  omen-rgb monitor [on|off]         Toggle AC Lightning & Battery Guard
-  omen-rgb stop                     Stop daemon & return to static mode
+  hyperx-rgb cava                     Toggle Zero-Lag CAVA Audio Reactivity ON (pulses active preset)
+  hyperx-rgb cava stop                Turn off audio reactivity (returns to steady preset)
+  hyperx-rgb monitor [on|off]         Toggle AC Lightning & Battery Guard
+  hyperx-rgb stop                     Stop daemon & return to static mode
 
 Hardware Control:
-  Fn + F9 (or F9 with Fn-Lock)      Physical hardware brightness toggle (Off -> 50% -> 100%)
+  Fn + F9 (or F9 with Fn-Lock)        Physical hardware brightness toggle (Off -> 50% -> 100%)
 
 Static Presets:
   {}
@@ -113,10 +113,10 @@ Animated Presets:
   {}
 
 Examples:
-  omen-rgb midnight-violet          # Set favorite static palette
-  omen-rgb animate violet-wave      # Set traveling purple cascade
-  omen-rgb cava                     # Enable zero-lag audio visualizer over active colors
-  omen-rgb cava stop                # Stop audio sync, keep steady lighting
+  hyperx-rgb midnight-violet          # Set favorite static palette
+  hyperx-rgb animate violet-wave      # Set traveling purple cascade
+  hyperx-rgb cava                     # Enable zero-lag audio visualizer over active colors
+  hyperx-rgb cava stop                # Stop audio sync, keep steady lighting
 "#,
         s_str, a_str
     );
@@ -259,7 +259,7 @@ fn main() {
 
     if cmd == "animate" || cmd == "anim" {
         if args.len() < 3 {
-            eprintln!("Usage: omen-rgb animate <preset>");
+            eprintln!("Usage: hyperx-rgb animate <preset>");
             process::exit(1);
         }
         let sub = args[2].to_lowercase();
@@ -374,6 +374,6 @@ fn main() {
         return;
     }
 
-    eprintln!("Error: Unknown command or preset '{}'. Run 'omen-rgb --help' for usage.", args[1]);
+    eprintln!("Error: Unknown command or preset '{}'. Run 'hyperx-rgb --help' for usage.", args[1]);
     process::exit(1);
 }

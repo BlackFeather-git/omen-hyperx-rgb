@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use crate::hw::{read_all_zones, set_4zones};
 
@@ -27,8 +27,50 @@ pub enum UserPresetValue {
 }
 
 pub fn get_config_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".config").join("omen-rgb")
+    let home = if let Ok(sudo_u) = std::env::var("SUDO_USER") {
+        if !sudo_u.is_empty() {
+            format!("/home/{}", sudo_u)
+        } else {
+            std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
+        }
+    } else {
+        std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
+    };
+
+    // If still root/empty, fallback to standard interactive user
+    let home = if home == "/root" || home.is_empty() {
+        if Path::new("/home/raven").exists() {
+            "/home/raven".to_string()
+        } else {
+            home
+        }
+    } else {
+        home
+    };
+
+    let modern = PathBuf::from(&home).join(".config").join("hyperx-rgb");
+    let legacy = PathBuf::from(&home).join(".config").join("omen-rgb");
+
+    if modern.exists() {
+        modern
+    } else if legacy.exists() {
+        // Transparent auto-migration from legacy omen-rgb
+        if fs::create_dir_all(&modern).is_ok() {
+            for entry in &["presets.json", "state.json", "last_static.json", "cava.conf"] {
+                let src = legacy.join(entry);
+                let dst = modern.join(entry);
+                if src.exists() && !dst.exists() {
+                    let _ = fs::copy(&src, &dst);
+                }
+            }
+            modern
+        } else {
+            legacy
+        }
+    } else {
+        let _ = fs::create_dir_all(&modern);
+        modern
+    }
 }
 
 pub fn presets_file() -> PathBuf {
@@ -40,7 +82,7 @@ pub fn last_static_file() -> PathBuf {
 }
 
 pub fn pid_file() -> PathBuf {
-    get_config_dir().join("anim.pid")
+    get_config_dir().join("hyperx-rgb.pid")
 }
 
 pub fn strip_json_comments(input: &str) -> String {
@@ -154,17 +196,25 @@ pub fn save_user_preset(name: &str) -> io::Result<()> {
 
 pub fn is_anim_running() -> Option<i32> {
     let path = pid_file();
-    if !path.exists() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let legacy_path = PathBuf::from(&home).join(".config").join("omen-rgb").join("anim.pid");
+
+    let check_path = if path.exists() {
+        path
+    } else if legacy_path.exists() {
+        legacy_path
+    } else {
         return None;
-    }
-    let content = fs::read_to_string(&path).ok()?;
+    };
+
+    let content = fs::read_to_string(&check_path).ok()?;
     let pid = content.trim().parse::<i32>().ok()?;
     
     let ret = unsafe { libc::kill(pid, 0) };
     if ret == 0 {
         Some(pid)
     } else {
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&check_path);
         None
     }
 }

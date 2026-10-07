@@ -1,6 +1,6 @@
 [package]
-name = "omen-rgb"
-version = "2.2.0"
+name = "hyperx-rgb"
+version = "3.0.0"
 edition = "2021"
 authors = ["Raven", "Antigravity"]
 description = "High-performance userspace CLI for HP OMEN / HyperX 4-Zone RGB Keyboard"
