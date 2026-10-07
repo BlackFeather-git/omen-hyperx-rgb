@@ -40,8 +40,8 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
             return [c.clone(), c.clone(), c.clone(), c];
         }
         "knight-rider" => {
-            let lead = Color::from_hex("FF0033").unwrap();
-            let trail = Color::from_hex("180006").unwrap();
+            let lead = Color::from_hex("FF0000").unwrap();  // Pure saturated vibrant scarlet red
+            let trail = Color::from_hex("140000").unwrap(); // Pure deep dark crimson ember (0 blue)
             return sample_ping_pong_wave(lead, trail, t);
         }
         "ping-pong" => {
