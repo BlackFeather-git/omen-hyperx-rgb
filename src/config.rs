@@ -21,6 +21,19 @@ pub struct Keyframe {
     pub ease: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SecondaryWave {
+    pub colors: Vec<String>,
+    #[serde(default)]
+    pub speed_multiplier: Option<f64>,
+    #[serde(default)]
+    pub opacity: Option<f64>,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub curve: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UserPresetValue {
@@ -33,6 +46,10 @@ pub enum UserPresetValue {
         speed: Option<f64>,
         direction: Option<String>,
         curve: Option<String>,
+        color_space: Option<String>,
+        floor: Option<f64>,
+        blend: Option<String>,
+        secondary: Option<SecondaryWave>,
         keyframes: Option<Vec<Keyframe>>,
     },
 }

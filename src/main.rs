@@ -240,25 +240,42 @@ fn print_presets_catalog() {
     let all_user = config::load_all_user_presets();
     let mut custom_anims = Vec::new();
     for (k, v) in all_user {
-        if let config::UserPresetValue::Animated { anim_type, colors, speed: _, direction, curve, keyframes } = v {
-            custom_anims.push((k, anim_type, colors, direction, curve, keyframes));
+        if let config::UserPresetValue::Animated {
+            anim_type,
+            colors,
+            speed: _,
+            direction,
+            curve,
+            color_space,
+            floor: _,
+            blend: _,
+            secondary,
+            keyframes,
+        } = v {
+            custom_anims.push((k, anim_type, colors, direction, curve, color_space, secondary, keyframes));
         }
     }
     if !custom_anims.is_empty() {
         custom_anims.sort_by(|a, b| a.0.cmp(&b.0));
         out.push_str("\n\x1b[1;35m┌── 🦋 CUSTOM ANIMATIONS & CHOREOGRAPHIES (~/.config/hyperx-rgb/presets.json) ┐\x1b[0m\n");
-        for (name, anim_type, cols, dir, curve, kfs) in custom_anims {
+        for (name, anim_type, cols, dir, curve, color_space, sec, kfs) in custom_anims {
+            let oklch_tag = if color_space.as_deref().map(|s| s.eq_ignore_ascii_case("oklch")).unwrap_or(false) {
+                " (OKLCH)"
+            } else {
+                ""
+            };
             let type_str = if anim_type == "wave" {
                 let dir_s = dir.as_deref().unwrap_or("ltr").to_uppercase();
                 let curve_s = curve.as_deref().unwrap_or("linear");
-                format!("wave [{}: {}]", dir_s, curve_s)
+                let sec_tag = if sec.is_some() { "+dual" } else { "" };
+                format!("wave [{}: {}{}{}]", dir_s, curve_s, sec_tag, oklch_tag)
             } else if anim_type == "breathe" {
                 let count = cols.as_ref().map(|c| c.len()).unwrap_or(0);
-                format!("breathe [{} cols]", count)
+                format!("breathe [{} cols{}]", count, oklch_tag)
             } else if anim_type == "sequence" || anim_type == "keyframes" {
                 let count = kfs.as_ref().map(|k| k.len()).unwrap_or(0);
                 let curve_s = curve.as_deref().unwrap_or("cubic");
-                format!("sequence [{} steps: {}]", count, curve_s)
+                format!("sequence [{} steps: {}{}]", count, curve_s, oklch_tag)
             } else {
                 anim_type.clone()
             };

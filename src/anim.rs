@@ -145,11 +145,23 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
 
     // 2. Check User-defined animations in presets.json
     let user_presets = load_all_user_presets();
-    if let Some(UserPresetValue::Animated { anim_type, colors, speed, direction, curve, keyframes }) = user_presets.get(name) {
+    if let Some(UserPresetValue::Animated {
+        anim_type,
+        colors,
+        speed,
+        direction,
+        curve,
+        color_space,
+        floor,
+        blend,
+        secondary,
+        keyframes,
+    }) = user_presets.get(name) {
         let raw_spd = speed.unwrap_or(0.06);
         let spd_mult = if raw_spd <= 0.2 { raw_spd / 0.05 } else { raw_spd };
         let scaled_t = t * spd_mult;
         let ltr = direction.as_deref().unwrap_or("ltr").to_lowercase() != "rtl";
+        let use_oklch = color_space.as_deref().map(|s| s.eq_ignore_ascii_case("oklch")).unwrap_or(false);
 
         if anim_type == "wave" {
             if let Some(cols) = colors {
@@ -158,13 +170,53 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
                     .filter_map(|s| Color::from_hex(s).ok())
                     .collect();
                 if !palette.is_empty() {
-                    return sample_spatial_palette_wave_curved(&palette, scaled_t, ltr, curve.as_deref());
+                    let primary_colors = sample_spatial_palette_wave_colors(&palette, scaled_t, ltr, curve.as_deref(), use_oklch);
+
+                    if let Some(sec) = secondary {
+                        let sec_colors: Vec<Color> = sec.colors
+                            .iter()
+                            .filter_map(|s| Color::from_hex(s).ok())
+                            .collect();
+                        if !sec_colors.is_empty() {
+                            let sec_speed_mult = sec.speed_multiplier.unwrap_or(1.0);
+                            let sec_t = scaled_t * sec_speed_mult;
+                            let sec_ltr = sec.direction.as_deref().unwrap_or("rtl").to_lowercase() != "rtl";
+                            let sec_curve = sec.curve.as_deref();
+                            let sec_opacity = sec.opacity.unwrap_or(0.5).clamp(0.0, 1.0);
+                            let sec_frame = sample_spatial_palette_wave_colors(&sec_colors, sec_t, sec_ltr, sec_curve, use_oklch);
+
+                            let is_additive = blend.as_deref().map(|b| b.eq_ignore_ascii_case("add")).unwrap_or(false);
+                            let mut out = [String::new(), String::new(), String::new(), String::new()];
+                            for z in 0..4 {
+                                let c = if is_additive {
+                                    Color::new(
+                                        (primary_colors[z].r as f64 + sec_frame[z].r as f64 * sec_opacity).min(255.0) as u8,
+                                        (primary_colors[z].g as f64 + sec_frame[z].g as f64 * sec_opacity).min(255.0) as u8,
+                                        (primary_colors[z].b as f64 + sec_frame[z].b as f64 * sec_opacity).min(255.0) as u8,
+                                    )
+                                } else if use_oklch {
+                                    Color::lerp_oklch(primary_colors[z], sec_frame[z], sec_opacity)
+                                } else {
+                                    Color::lerp(primary_colors[z], sec_frame[z], sec_opacity)
+                                };
+                                out[z] = c.to_hex();
+                            }
+                            return out;
+                        }
+                    }
+
+                    return [
+                        primary_colors[0].to_hex(),
+                        primary_colors[1].to_hex(),
+                        primary_colors[2].to_hex(),
+                        primary_colors[3].to_hex(),
+                    ];
                 }
             }
         } else if anim_type == "sequence" || anim_type == "keyframes" || anim_type == "keyframe" {
             if let Some(kfs) = keyframes {
                 if !kfs.is_empty() {
-                    return sample_keyframe_sequence(kfs, scaled_t, curve.as_deref().unwrap_or("cubic"));
+                    return sample_keyframe_sequence_ex(kfs, scaled_t, curve.as_deref().unwrap_or("cubic"), use_oklch);
                 }
             }
         } else if anim_type == "pingpong" || anim_type == "knightrider" {
@@ -176,14 +228,19 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
                 }
             }
         } else if anim_type == "breathe" {
+            let cutoff_floor = floor.unwrap_or(0.08).clamp(0.02, 0.50);
             if let Some(cols) = colors {
                 if cols.len() == 2 {
                     let c1 = Color::from_hex(&cols[0]).unwrap_or(Color::new(255, 255, 255));
                     let c2 = Color::from_hex(&cols[1]).unwrap_or(Color::new(0, 0, 0));
                     let raw = (scaled_t.sin() + 1.0) / 2.0;
                     // Stevens' law with anti-cutoff luminance floor so LEDs never drop below driver threshold
-                    let factor = (0.05 + 0.95 * raw).powf(2.0);
-                    let c = Color::lerp(c2, c1, factor).to_hex();
+                    let factor = (cutoff_floor + (1.0 - cutoff_floor) * raw).powf(2.0);
+                    let c = if use_oklch {
+                        Color::lerp_oklch(c2, c1, factor).to_hex()
+                    } else {
+                        Color::lerp(c2, c1, factor).to_hex()
+                    };
                     return [c.clone(), c.clone(), c.clone(), c];
                 } else if cols.len() > 2 {
                     let palette: Vec<Color> = cols.iter().filter_map(|s| Color::from_hex(s).ok()).collect();
@@ -195,8 +252,8 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
 
                         // Smooth cosine wave: 0.0 at trough (phase = 0), 1.0 at peak (phase = PI)
                         let raw = (1.0 - phase.cos()) / 2.0;
-                        // 8% anti-cutoff luminance floor: LEDs stay gently illuminated, never snapping off
-                        let factor = 0.08 + 0.92 * raw.powf(2.0);
+                        // Anti-cutoff luminance floor: LEDs stay gently illuminated, never snapping off
+                        let factor = cutoff_floor + (1.0 - cutoff_floor) * raw.powf(2.0);
 
                         // Color selection:
                         // From phase 0 to PI (rising): 100% current palette color k
@@ -210,7 +267,11 @@ pub fn get_anim_frame(name: &str, t: f64) -> [String; 4] {
                         } else {
                             0.0
                         };
-                        let target_col = Color::lerp(c_curr, c_next, morph_frac);
+                        let target_col = if use_oklch {
+                            Color::lerp_oklch(c_curr, c_next, morph_frac)
+                        } else {
+                            Color::lerp(c_curr, c_next, morph_frac)
+                        };
                         let c = target_col.scale(factor).to_hex();
                         return [c.clone(), c.clone(), c.clone(), c];
                     }
@@ -297,8 +358,24 @@ pub fn sample_spatial_palette_wave(palette: &[Color], t: f64, ltr: bool) -> [Str
 }
 
 pub fn sample_spatial_palette_wave_curved(palette: &[Color], t: f64, ltr: bool, curve: Option<&str>) -> [String; 4] {
+    let colors = sample_spatial_palette_wave_colors(palette, t, ltr, curve, false);
+    [
+        colors[0].to_hex(),
+        colors[1].to_hex(),
+        colors[2].to_hex(),
+        colors[3].to_hex(),
+    ]
+}
+
+pub fn sample_spatial_palette_wave_colors(
+    palette: &[Color],
+    t: f64,
+    ltr: bool,
+    curve: Option<&str>,
+    use_oklch: bool,
+) -> [Color; 4] {
     let n = palette.len() as f64;
-    let mut out = [String::new(), String::new(), String::new(), String::new()];
+    let mut out = [Color::new(0, 0, 0); 4];
     for z in 0..4 {
         let x = if ltr { SPATIAL_X[z] } else { 1.0 - SPATIAL_X[z] };
         let pos = (t - x * (n * 0.75)).rem_euclid(n);
@@ -310,14 +387,28 @@ pub fn sample_spatial_palette_wave_curved(palette: &[Color], t: f64, ltr: bool, 
         } else {
             raw_frac
         };
-        let c = Color::lerp(palette[i0], palette[i1], frac);
-        out[z] = c.to_hex();
+        let c = if use_oklch {
+            Color::lerp_oklch(palette[i0], palette[i1], frac)
+        } else {
+            Color::lerp(palette[i0], palette[i1], frac)
+        };
+        out[z] = c;
     }
     out
 }
 
 // Arbitrary Keyframe Timed Sequence Engine
+#[allow(dead_code)]
 pub fn sample_keyframe_sequence(keyframes: &[crate::config::Keyframe], t: f64, default_curve: &str) -> [String; 4] {
+    sample_keyframe_sequence_ex(keyframes, t, default_curve, false)
+}
+
+pub fn sample_keyframe_sequence_ex(
+    keyframes: &[crate::config::Keyframe],
+    t: f64,
+    default_curve: &str,
+    use_oklch: bool,
+) -> [String; 4] {
     if keyframes.is_empty() {
         return ["E0B3FF".to_string(), "B36BFF".to_string(), "6A2CFF".to_string(), "2B0F6B".to_string()];
     }
@@ -392,7 +483,12 @@ pub fn sample_keyframe_sequence(keyframes: &[crate::config::Keyframe], t: f64, d
         let col_a = Color::from_hex(hex_a).unwrap_or(Color::new(0, 0, 0));
         let col_b = Color::from_hex(hex_b).unwrap_or(Color::new(0, 0, 0));
 
-        out[z] = Color::lerp(col_a, col_b, factor).to_hex();
+        let c = if use_oklch {
+            Color::lerp_oklch(col_a, col_b, factor)
+        } else {
+            Color::lerp(col_a, col_b, factor)
+        };
+        out[z] = c.to_hex();
     }
 
     out
@@ -541,4 +637,59 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_oklch_spatial_wave_colors() {
+        let palette = vec![
+            Color::from_hex("6A2CFF").unwrap(),
+            Color::from_hex("00E5FF").unwrap(),
+        ];
+        let frame = sample_spatial_palette_wave_colors(&palette, 0.5, true, Some("cubic"), true);
+        for col in &frame {
+            assert!(col.r > 0 || col.g > 0 || col.b > 0);
+            let hex = col.to_hex();
+            assert_eq!(hex.len(), 6);
+        }
+    }
+
+    #[test]
+    fn test_oklch_keyframe_sequence() {
+        let kfs = vec![
+            crate::config::Keyframe {
+                at: 0.0,
+                zones: vec!["6A2CFF".to_string(), "6A2CFF".to_string(), "6A2CFF".to_string(), "6A2CFF".to_string()],
+                ease: Some("cubic".to_string()),
+            },
+            crate::config::Keyframe {
+                at: 1.0,
+                zones: vec!["00E5FF".to_string(), "00E5FF".to_string(), "00E5FF".to_string(), "00E5FF".to_string()],
+                ease: Some("cubic".to_string()),
+            },
+        ];
+        let frame = sample_keyframe_sequence_ex(&kfs, 0.5, "cubic", true);
+        for hex in &frame {
+            assert_eq!(hex.len(), 6);
+            let col = Color::from_hex(hex).unwrap();
+            let (_, c, _) = col.to_oklch();
+            assert!(c > 0.05, "OKLCH chroma should stay vibrant in keyframe transition");
+        }
+    }
+
+    #[test]
+    fn test_dual_wave_blending() {
+        let p_primary = vec![Color::from_hex("6A2CFF").unwrap(), Color::from_hex("00E5FF").unwrap()];
+        let p_secondary = vec![Color::from_hex("FF007F").unwrap(), Color::from_hex("00FFCC").unwrap()];
+
+        let primary_colors = sample_spatial_palette_wave_colors(&p_primary, 0.5, true, Some("cubic"), true);
+        let sec_frame = sample_spatial_palette_wave_colors(&p_secondary, 0.5, false, Some("sine"), true);
+
+        for z in 0..4 {
+            let blended = Color::lerp_oklch(primary_colors[z], sec_frame[z], 0.35);
+            let hex = blended.to_hex();
+            assert_eq!(hex.len(), 6);
+            assert!(Color::from_hex(&hex).is_ok());
+        }
+    }
 }
+
+
