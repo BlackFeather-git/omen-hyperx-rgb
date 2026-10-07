@@ -52,9 +52,18 @@ gravity = 140
     Ok(path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CavaFrame {
+    Fresh([u8; 4]),
+    Stale([u8; 4]),
+    Ended,
+}
+
 pub struct CavaStream {
     child: Child,
     stdout: std::process::ChildStdout,
+    carry: [u8; 3],
+    carry_len: usize,
     last_frame: [u8; 4],
 }
 
@@ -83,40 +92,66 @@ impl CavaStream {
         Ok(Self {
             child,
             stdout,
+            carry: [0; 3],
+            carry_len: 0,
             last_frame: [0, 0, 0, 0],
         })
     }
 
-    /// Drains the OS pipe non-blockingly and returns the latest unbuffered 4-band audio frame.
-    pub fn read_latest_frame(&mut self) -> Option<[u8; 4]> {
+    /// Drains OS pipe non-blockingly with permanent 4-byte frame alignment via a carry buffer.
+    pub fn read_latest_frame(&mut self) -> CavaFrame {
         let mut temp = [0u8; 1024];
         let mut latest_chunk = None;
+        let mut stream_ended = false;
 
         loop {
             match self.stdout.read(&mut temp) {
-                Ok(0) => break,
+                Ok(0) => {
+                    stream_ended = true;
+                    break;
+                }
                 Ok(n) => {
-                    if n >= 4 {
-                        let rem = n % 4;
-                        let start = if rem == 0 { n - 4 } else { n - rem - 4 };
+                    // Combine carry bytes with newly read bytes
+                    let mut combined = [0u8; 1024 + 3];
+                    let total = self.carry_len + n;
+                    combined[..self.carry_len].copy_from_slice(&self.carry[..self.carry_len]);
+                    combined[self.carry_len..total].copy_from_slice(&temp[..n]);
+
+                    let full_frames_bytes = total - (total % 4);
+                    if full_frames_bytes >= 4 {
+                        let last_idx = full_frames_bytes - 4;
                         latest_chunk = Some([
-                            temp[start],
-                            temp[start + 1],
-                            temp[start + 2],
-                            temp[start + 3],
+                            combined[last_idx],
+                            combined[last_idx + 1],
+                            combined[last_idx + 2],
+                            combined[last_idx + 3],
                         ]);
+                    }
+
+                    // Save leftover tail (0..=3 bytes)
+                    let rem = total % 4;
+                    self.carry_len = rem;
+                    if rem > 0 {
+                        self.carry[..rem].copy_from_slice(&combined[full_frames_bytes..total]);
                     }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => return None,
+                Err(_) => {
+                    stream_ended = true;
+                    break;
+                }
             }
+        }
+
+        if stream_ended && latest_chunk.is_none() {
+            return CavaFrame::Ended;
         }
 
         if let Some(f) = latest_chunk {
             self.last_frame = f;
-            Some(f)
+            CavaFrame::Fresh(f)
         } else {
-            Some(self.last_frame)
+            CavaFrame::Stale(self.last_frame)
         }
     }
 }
@@ -128,34 +163,85 @@ impl Drop for CavaStream {
     }
 }
 
+// Precomputed 256-entry power curve LUT: (i / 255.0).powf(0.55)
+static AMP_LUT: std::sync::OnceLock<[f64; 256]> = std::sync::OnceLock::new();
+fn get_amp_lut() -> &'static [f64; 256] {
+    AMP_LUT.get_or_init(|| {
+        let mut lut = [0.0; 256];
+        for i in 0..256 {
+            lut[i] = (i as f64 / 255.0).powf(0.55);
+        }
+        lut
+    })
+}
+
+/// Smoothstep hermite curve between edge0 and edge1
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Quantizes an 8-bit color channel to 32 discrete perceptual steps,
+/// preserving 255 at the ceiling and snapping micro-fluctuations so dirty-zone suppression fires.
+#[inline(always)]
+fn quantize_channel(c: u8) -> u8 {
+    (c & 0xF8) | (c >> 5)
+}
+
 /// Modulate base colors with 4-Band Equaliser & Harmonic Color Bloom:
-/// - Zone 0 (WASD): Sub-bass rumble (20 Hz – 120 Hz) with Harmonic Bloom on heavy drops
-/// - Zone 1 (Left): Mid-bass & Snare punch (120 Hz – 500 Hz)
-/// - Zone 2 (Center): Midrange vocals & lead synths (500 Hz – 3000 Hz)
-/// - Zone 3 (Right): Treble & High sparkle (3000 Hz – 16000 Hz)
+/// Output is quantized into 32 discrete perceptual bins to ensure dirty-zone skip triggers during steady music.
 pub fn modulate_colors(
     base: &[Color; 4],
     raw_amplitudes: [u8; 4],
-) -> [String; 4] {
-    let mut out = [String::new(), String::new(), String::new(), String::new()];
+) -> [Color; 4] {
+    let lut = get_amp_lut();
+    let mut out = *base;
 
     for i in 0..4 {
-        let amp = raw_amplitudes[i] as f64 / 255.0;
-        let factor = amp.clamp(0.0, 1.0).powf(0.55);
+        let raw = raw_amplitudes[i];
+        let factor = lut[raw as usize];
+        let amp = raw as f64 / 255.0;
 
         // Subdued baseline so keys have ambient glow between beats
         let min_c = base[i].scale(0.12);
         let mut target_c = base[i];
 
-        // Harmonic Color Bloom: When sub-bass (Zone 0) or punch (Zone 1) peaks above 80%,
-        // bloom toward high-energy saturation before settling back to base tone
-        if (i == 0 || i == 1) && amp > 0.80 {
-            target_c = target_c.boost_vibrancy();
+        // Harmonic Color Bloom: Smoothly blend toward high vibrancy on intense drops (70% - 90%)
+        if i == 0 || i == 1 {
+            let bloom = smoothstep(0.70, 0.90, amp);
+            if bloom > 0.0 {
+                let vibrant = target_c.boost_vibrancy();
+                target_c = Color::lerp(target_c, vibrant, bloom);
+            }
         }
 
-        let color = Color::lerp(min_c, target_c, factor);
-        out[i] = color.to_hex();
+        let blended = Color::lerp(min_c, target_c, factor);
+        out[i] = Color::new(
+            quantize_channel(blended.r),
+            quantize_channel(blended.g),
+            quantize_channel(blended.b),
+        );
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_quantize_channel_limits() {
+        assert_eq!(quantize_channel(0), 0);
+        assert_eq!(quantize_channel(255), 255);
+        // Micro-fluctuations within 8 values should produce identical results
+        assert_eq!(quantize_channel(100), quantize_channel(101));
+    }
+
+    #[test]
+    fn test_smoothstep() {
+        assert_eq!(smoothstep(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(smoothstep(0.0, 1.0, 1.0), 1.0);
+        assert_eq!(smoothstep(0.0, 1.0, 0.5), 0.5);
+    }
 }

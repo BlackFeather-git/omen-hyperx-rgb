@@ -33,6 +33,24 @@ impl FramePacer {
         }
     }
 
+    pub fn set_fps(&mut self, fps: u64) {
+        let fps = fps.clamp(5, 60);
+        let frame_nanos = 1_000_000_000u64 / fps;
+        self.target_frame_time = Duration::from_nanos(frame_nanos);
+
+        if self.timer_fd >= 0 {
+            let sec = (frame_nanos / 1_000_000_000) as libc::time_t;
+            let nsec = (frame_nanos % 1_000_000_000) as libc::c_long;
+            let new_value = libc::itimerspec {
+                it_interval: libc::timespec { tv_sec: sec, tv_nsec: nsec },
+                it_value: libc::timespec { tv_sec: sec, tv_nsec: nsec },
+            };
+            unsafe {
+                libc::timerfd_settime(self.timer_fd, 0, &new_value, std::ptr::null_mut());
+            }
+        }
+    }
+
     pub fn tick(&self) {
         if self.timer_fd >= 0 {
             let mut expirations = 0u64;

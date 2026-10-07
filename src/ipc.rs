@@ -1,9 +1,18 @@
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
+
+pub const IPC_PROTOCOL_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IpcEnvelope {
+    pub version: u16,
+    pub msg: DaemonMsg,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
@@ -81,7 +90,7 @@ pub fn create_socket_listener() -> io::Result<UnixListener> {
 
 pub fn cleanup_socket() {
     let path = get_socket_path();
-    let _ = fs::remove_file(path);
+    let _ = std::fs::remove_file(path);
 }
 
 pub fn send_daemon_msg(msg: &DaemonMsg) -> io::Result<DaemonReply> {
@@ -90,13 +99,18 @@ pub fn send_daemon_msg(msg: &DaemonMsg) -> io::Result<DaemonReply> {
     stream.set_read_timeout(Some(std::time::Duration::from_millis(200)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
 
-    let json = serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let envelope = IpcEnvelope {
+        version: IPC_PROTOCOL_VERSION,
+        msg: msg.clone(),
+    };
+    let json = serde_json::to_string(&envelope).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     writeln!(stream, "{}", json)?;
     stream.flush()?;
 
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(1024));
     let mut resp = String::new();
     reader.read_line(&mut resp)?;
 
-    serde_json::from_str(&resp).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    serde_json::from_str::<DaemonReply>(&resp)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Failed to parse daemon response: {}", e)))
 }

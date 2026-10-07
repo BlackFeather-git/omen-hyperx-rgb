@@ -1,24 +1,44 @@
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionState {
+    pub lid_closed: bool,
+    pub locked: bool,
+    pub gamemode: bool,
+}
+
 pub struct SessionSentinel {
-    is_lid_closed: bool,
-    is_locked: bool,
-    is_gamemode: bool,
+    committed: SessionState,
+    pending: SessionState,
+    consecutive_matches: u8,
 }
 
 impl SessionSentinel {
     pub fn new() -> Self {
+        let initial = SessionState {
+            lid_closed: Self::check_lid_closed(),
+            locked: Self::check_session_locked(),
+            gamemode: Self::check_gamemode_active(),
+        };
         Self {
-            is_lid_closed: false,
-            is_locked: false,
-            is_gamemode: false,
+            committed: initial,
+            pending: initial,
+            consecutive_matches: 2,
         }
     }
 
-    /// Check ACPI lid switch state (/proc/acpi/button/lid/LID0/state or similar)
+    /// Fast path: check ACPI lid state without directory traversal
     pub fn check_lid_closed() -> bool {
-        // Read directly from sysfs/procfs with zero process spawning overhead
+        let lid0 = Path::new("/proc/acpi/button/lid/LID0/state");
+        if lid0.exists() {
+            if let Ok(content) = fs::read_to_string(lid0) {
+                return content.contains("closed");
+            }
+        }
+
+        // Fallback if named differently on other chassis (e.g. LID or LID1)
         if let Ok(entries) = fs::read_dir("/proc/acpi/button/lid") {
             for entry in entries.flatten() {
                 let state_file = entry.path().join("state");
@@ -32,28 +52,32 @@ impl SessionSentinel {
         false
     }
 
-    /// Check if session is currently locked via loginctl or hyprlock
+    /// Check if session is locked via Hyprlock or loginctl
     pub fn check_session_locked() -> bool {
-        // Quick check: is hyprlock or swaylock running?
-        let hyprlock_running = fs::read_dir("/proc")
-            .map(|entries| {
-                entries.flatten().any(|e| {
+        // Fast numeric /proc inspection for hyprlock/swaylock
+        let lock_proc_running = if let Ok(entries) = fs::read_dir("/proc") {
+            entries.flatten().any(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                if s.chars().all(|c| c.is_ascii_digit()) {
                     if let Ok(cmd) = fs::read_to_string(e.path().join("comm")) {
-                        cmd.trim() == "hyprlock" || cmd.trim() == "swaylock"
-                    } else {
-                        false
+                        let trimmed = cmd.trim();
+                        return trimmed == "hyprlock" || trimmed == "swaylock";
                     }
-                })
+                }
+                false
             })
-            .unwrap_or(false);
+        } else {
+            false
+        };
 
-        if hyprlock_running {
+        if lock_proc_running {
             return true;
         }
 
-        // Check loginctl LockedHint
+        // Auto-session loginctl LockedHint query
         if let Ok(output) = Command::new("loginctl")
-            .args(["show-session", "2", "-p", "LockedHint", "--value"])
+            .args(["show-session", "auto", "-p", "LockedHint", "--value"])
             .output()
         {
             if let Ok(s) = String::from_utf8(output.stdout) {
@@ -64,7 +88,7 @@ impl SessionSentinel {
         false
     }
 
-    /// Check if Feral GameMode is currently engaged
+    /// Check if Feral GameMode is currently active
     pub fn check_gamemode_active() -> bool {
         if let Ok(output) = Command::new("gamemoded").arg("-s").output() {
             if let Ok(s) = String::from_utf8(output.stdout) {
@@ -74,10 +98,24 @@ impl SessionSentinel {
         false
     }
 
-    pub fn poll_state(&mut self) -> (bool, bool, bool) {
-        self.is_lid_closed = Self::check_lid_closed();
-        self.is_locked = Self::check_session_locked();
-        self.is_gamemode = Self::check_gamemode_active();
-        (self.is_lid_closed, self.is_locked, self.is_gamemode)
+    /// Poll state with 2-frame debouncing filter to eliminate transient flickers
+    pub fn poll_state(&mut self) -> SessionState {
+        let sample = SessionState {
+            lid_closed: Self::check_lid_closed(),
+            locked: Self::check_session_locked(),
+            gamemode: Self::check_gamemode_active(),
+        };
+
+        if sample == self.pending {
+            self.consecutive_matches += 1;
+            if self.consecutive_matches >= 2 {
+                self.committed = sample;
+            }
+        } else {
+            self.pending = sample;
+            self.consecutive_matches = 1;
+        }
+
+        self.committed
     }
 }

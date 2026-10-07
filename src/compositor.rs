@@ -3,6 +3,8 @@ use crate::anim::get_anim_frame;
 use crate::color::Color;
 use crate::state::AppState;
 
+pub const CROSSFADE_DURATION: Duration = Duration::from_millis(500);
+
 pub struct CrossFade {
     from_colors: [Color; 4],
     start_time: Instant,
@@ -15,33 +17,33 @@ impl CrossFade {
         Self {
             from_colors: [Color::new(0, 0, 0); 4],
             start_time: Instant::now(),
-            duration: Duration::from_millis(500),
+            duration: CROSSFADE_DURATION,
             active: false,
         }
     }
 
-    pub fn start(&mut self, current_rendered: &[Color; 4]) {
-        self.from_colors = *current_rendered;
+    pub fn start(&mut self, committed_colors: &[Color; 4]) {
+        self.from_colors = *committed_colors;
         self.start_time = Instant::now();
         self.active = true;
     }
 
+    #[allow(dead_code)]
     pub fn is_active(&self) -> bool {
         self.active
     }
 
-    pub fn progress(&mut self) -> f64 {
+    /// Pure query for current transition progress (Hermite curve), or None if complete/inactive.
+    pub fn sample(&self, now: Instant) -> Option<f64> {
         if !self.active {
-            return 1.0;
+            return None;
         }
-        let elapsed = self.start_time.elapsed();
+        let elapsed = now.saturating_duration_since(self.start_time);
         if elapsed >= self.duration {
-            self.active = false;
-            1.0
+            None
         } else {
             let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
-            // Smooth cubic ease-in-out curve: 3t^2 - 2t^3
-            t * t * (3.0 - 2.0 * t)
+            Some(t * t * (3.0 - 2.0 * t))
         }
     }
 
@@ -72,8 +74,8 @@ impl Compositor {
         }
     }
 
-    pub fn trigger_cross_fade(&mut self) {
-        self.cross_fade.start(&self.last_rendered);
+    pub fn trigger_cross_fade(&mut self, committed_frame: &[Color; 4]) {
+        self.cross_fade.start(committed_frame);
     }
 
     // Layer 0: Evaluate base theme
@@ -107,8 +109,7 @@ impl Compositor {
         let mid = modifier_layer_1.unwrap_or(base_colors);
 
         // Step 2: Layer 2 Cross-Fade interpolation
-        let blended = if self.cross_fade.is_active() {
-            let t = self.cross_fade.progress();
+        let blended = if let Some(t) = self.cross_fade.sample(Instant::now()) {
             self.cross_fade.apply(&mid, t)
         } else {
             mid
