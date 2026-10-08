@@ -195,13 +195,23 @@ pub fn run_unified_daemon(running: Arc<AtomicBool>) {
             // AC State Transition: Charger plugged in
             if !prev_ac && ac_now {
                 in_low_battery_warning = false;
-                anim_lightning_connect(&current_state.colors);
+                let return_colors = if current_state.mode == "animated" {
+                    crate::anim::get_anim_frame(&current_state.preset, anim_t)
+                } else {
+                    current_state.colors.clone()
+                };
+                anim_lightning_connect(&return_colors);
                 prev_ac = ac_now;
                 last_dispatched = [Color::new(0, 0, 0); 4]; // Invalidate cache after animation
                 continue;
             } else if prev_ac && !ac_now {
                 // AC State Transition: Charger disconnected
-                anim_disconnect_discharge(&current_state.colors);
+                let return_colors = if current_state.mode == "animated" {
+                    crate::anim::get_anim_frame(&current_state.preset, anim_t)
+                } else {
+                    current_state.colors.clone()
+                };
+                anim_disconnect_discharge(&return_colors);
                 prev_ac = ac_now;
                 last_dispatched = [Color::new(0, 0, 0); 4]; // Invalidate cache after animation
                 continue;

@@ -402,7 +402,29 @@ fn main() {
 
     if cmd == "restore" {
         let st = load_state();
-        let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
+        let is_root = unsafe { libc::geteuid() == 0 };
+        let is_system_boot = is_root && env::var("SUDO_USER").is_err();
+
+        if st.mode == "animated" {
+            // Apply initial frame (< 1ms) so hardware firmware rainbow is overridden immediately
+            let frame0 = anim::get_anim_frame(&st.preset, 0.0);
+            let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
+
+            if !is_system_boot {
+                apply_animated_preset(&st.preset);
+            }
+        } else {
+            let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
+            if !is_system_boot && st.power_enabled {
+                let ipc_res = send_daemon_msg(&DaemonMsg::SetStatic {
+                    colors: st.colors.clone(),
+                    preset: st.preset.clone(),
+                });
+                if ipc_res.is_err() {
+                    start_daemon_if_needed();
+                }
+            }
+        }
         return;
     }
 
