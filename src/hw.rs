@@ -54,8 +54,9 @@ pub fn write_node(node: &str, val: &str) -> io::Result<()> {
         .write(true)
         .open(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("Failed to open node {}: {}", path.display(), e)))?;
-    file.write_all(val.trim().as_bytes())?;
-    file.write_all(b"\n")
+    let mut data = val.trim().to_string();
+    data.push('\n');
+    file.write_all(data.as_bytes())
 }
 
 pub fn read_node(node: &str) -> io::Result<String> {
@@ -91,10 +92,10 @@ pub fn write_zones_atomic(colors: &[Color; 4]) -> io::Result<()> {
     }
 
     // Fallback if running on older driver: individual nodes
-    write_node("wasd", h0.as_str())?;
-    write_node("left", h1.as_str())?;
-    write_node("center", h2.as_str())?;
-    write_node("right", h3.as_str())?;
+    let _ = write_node("wasd", h0.as_str());
+    let _ = write_node("left", h1.as_str());
+    let _ = write_node("center", h2.as_str());
+    let _ = write_node("right", h3.as_str());
     Ok(())
 }
 

@@ -231,7 +231,12 @@ static int apply_lighting(void)
 static int parse_hex_color(const char *buf, struct rgb_color *col)
 {
 	unsigned long val;
-	int ret = kstrtoul(buf, 16, &val);
+	int ret;
+
+	while (*buf == '#' || *buf == ' ')
+		buf++;
+
+	ret = kstrtoul(buf, 16, &val);
 	if (ret)
 		return ret;
 	if (val > 0xFFFFFF)
