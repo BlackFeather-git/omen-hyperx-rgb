@@ -1,11 +1,20 @@
 use std::collections::HashMap;
 use crate::config::load_user_static_presets;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresetColors {
     pub wasd: &'static str,
     pub left: &'static str,
     pub center: &'static str,
     pub right: &'static str,
+}
+
+impl PresetColors {
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn to_array(&self) -> [&'static str; 4] {
+        [self.wasd, self.left, self.center, self.right]
+    }
 }
 
 pub const BUILTIN_STATIC: &[(&str, PresetColors)] = &[
@@ -29,16 +38,37 @@ pub const BUILTIN_STATIC: &[(&str, PresetColors)] = &[
 ];
 
 pub fn get_all_static_presets() -> HashMap<String, [String; 4]> {
-    let mut map = HashMap::new();
+    let user = load_user_static_presets();
+    let mut map = HashMap::with_capacity(BUILTIN_STATIC.len() + user.len());
+
     for (name, p) in BUILTIN_STATIC {
         map.insert(
             name.to_string(),
-            [p.wasd.to_string(), p.left.to_string(), p.center.to_string(), p.right.to_string()],
+            [
+                p.wasd.to_string(),
+                p.left.to_string(),
+                p.center.to_string(),
+                p.right.to_string(),
+            ],
         );
     }
-    let user = load_user_static_presets();
+
     for (k, v) in user {
         map.insert(k, v);
     }
+
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_builtin_static_presets_count() {
+        assert!(BUILTIN_STATIC.len() >= 14);
+        let all = get_all_static_presets();
+        assert!(all.contains_key("midnight-violet"));
+        assert!(all.contains_key("off"));
+    }
 }

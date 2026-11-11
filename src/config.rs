@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use crate::hw::{read_all_zones, set_4zones};
@@ -65,17 +65,6 @@ pub fn get_config_dir() -> PathBuf {
         std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
     };
 
-    // If still root/empty, fallback to standard interactive user
-    let home = if home == "/root" || home.is_empty() {
-        if Path::new("/home/raven").exists() {
-            "/home/raven".to_string()
-        } else {
-            home
-        }
-    } else {
-        home
-    };
-
     let modern = PathBuf::from(&home).join(".config").join("hyperx-rgb");
     let legacy = PathBuf::from(&home).join(".config").join("omen-rgb");
 
@@ -105,6 +94,10 @@ pub fn presets_file() -> PathBuf {
     get_config_dir().join("presets.json")
 }
 
+pub fn presets_file_path() -> PathBuf {
+    presets_file()
+}
+
 pub fn last_static_file() -> PathBuf {
     get_config_dir().join("last_static.json")
 }
@@ -113,40 +106,86 @@ pub fn pid_file() -> PathBuf {
     get_config_dir().join("hyperx-rgb.pid")
 }
 
+/// State-machine JSON comment stripper.
+/// Handles URLs (http://), escaped quotes (\"), and full line comments.
 pub fn strip_json_comments(input: &str) -> String {
-    let mut out = String::new();
-    for line in input.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escape_next = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if escape_next {
+            out.push(c);
+            escape_next = false;
             continue;
         }
-        if let Some(pos) = line.find("//") {
-            let before = &line[..pos];
-            if before.matches('"').count() % 2 == 0 {
-                out.push_str(before);
-                out.push('\n');
-                continue;
+
+        match c {
+            '\\' if in_string => {
+                out.push(c);
+                escape_next = true;
             }
+            '"' => {
+                out.push(c);
+                in_string = !in_string;
+            }
+            '/' if !in_string => {
+                if chars.peek() == Some(&'/') {
+                    // Consume until newline
+                    while let Some(&next_c) = chars.peek() {
+                        if next_c == '\n' {
+                            break;
+                        }
+                        chars.next();
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
         }
-        out.push_str(line);
-        out.push('\n');
     }
     out
 }
 
-pub fn save_current_static() -> io::Result<()> {
-    fs::create_dir_all(get_config_dir())?;
-    let zones = read_all_zones()?;
+/// Durable atomic file persistence (temp file + fsync + rename + parent dir fsync)
+fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp_path = dir.join(format!(".tmp.{}.{}", std::process::id(), file_name));
+
+    let mut file = File::create(&temp_path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+
+    fs::rename(&temp_path, path)?;
+
+    if let Ok(dir_file) = File::open(dir) {
+        let _ = dir_file.sync_all();
+    }
+    Ok(())
+}
+
+pub fn save_static_state(colors: &[String; 4]) -> io::Result<()> {
     let state = StaticState {
-        wasd: zones[0].trim_start_matches('#').to_string(),
-        left: zones[1].trim_start_matches('#').to_string(),
-        center: zones[2].trim_start_matches('#').to_string(),
-        right: zones[3].trim_start_matches('#').to_string(),
+        wasd: colors[0].trim_start_matches('#').to_string(),
+        left: colors[1].trim_start_matches('#').to_string(),
+        center: colors[2].trim_start_matches('#').to_string(),
+        right: colors[3].trim_start_matches('#').to_string(),
     };
     let json = serde_json::to_string_pretty(&state)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-    fs::write(last_static_file(), json)?;
-    Ok(())
+    atomic_write(&last_static_file(), json.as_bytes())
+}
+
+#[allow(dead_code)]
+pub fn save_current_static() -> io::Result<()> {
+    let zones = read_all_zones()?;
+    save_static_state(&zones)
 }
 
 pub fn restore_last_static() -> bool {
@@ -164,7 +203,6 @@ pub fn restore_last_static() -> bool {
 }
 
 pub fn load_all_user_presets() -> HashMap<String, UserPresetValue> {
-    let map = HashMap::new();
     let path = presets_file();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -174,7 +212,7 @@ pub fn load_all_user_presets() -> HashMap<String, UserPresetValue> {
             }
         }
     }
-    map
+    HashMap::new()
 }
 
 pub fn load_user_static_presets() -> HashMap<String, [String; 4]> {
@@ -194,7 +232,6 @@ pub fn load_user_static_presets() -> HashMap<String, [String; 4]> {
 }
 
 pub fn save_user_preset(name: &str) -> io::Result<()> {
-    fs::create_dir_all(get_config_dir())?;
     let path = presets_file();
     let mut raw_map: HashMap<String, serde_json::Value> = HashMap::new();
 
@@ -218,8 +255,7 @@ pub fn save_user_preset(name: &str) -> io::Result<()> {
 
     let json = serde_json::to_string_pretty(&raw_map)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-    fs::write(path, json)?;
-    Ok(())
+    atomic_write(&path, json.as_bytes())
 }
 
 pub fn is_anim_running() -> Option<i32> {
@@ -237,13 +273,19 @@ pub fn is_anim_running() -> Option<i32> {
 
     let content = fs::read_to_string(&check_path).ok()?;
     let pid = content.trim().parse::<i32>().ok()?;
-    
+
     let ret = unsafe { libc::kill(pid, 0) };
     if ret == 0 {
         Some(pid)
     } else {
-        let _ = fs::remove_file(&check_path);
-        None
+        let err = io::Error::last_os_error();
+        // EPERM means process exists but is owned by another user (e.g. root)
+        if err.raw_os_error() == Some(libc::EPERM) {
+            Some(pid)
+        } else {
+            let _ = fs::remove_file(&check_path);
+            None
+        }
     }
 }
 
@@ -252,11 +294,37 @@ pub fn stop_animation() -> bool {
         unsafe {
             libc::kill(pid, libc::SIGTERM);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Fast polling: wait up to 100ms in 5ms intervals
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+        }
         let _ = fs::remove_file(pid_file());
         restore_last_static();
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_json_comments_basic() {
+        let input = r#"
+        {
+            // this is a line comment
+            "key": "value", // inline comment
+            "url": "http://example.com" // url with slashes
+        }
+        "#;
+        let stripped = strip_json_comments(input);
+        assert!(!stripped.contains("this is a line comment"));
+        assert!(!stripped.contains("inline comment"));
+        assert!(stripped.contains("http://example.com"));
     }
 }

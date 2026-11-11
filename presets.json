@@ -1,0 +1,48 @@
+{
+  // =========================================================================
+  // HP OMEN / HyperX 4-Zone RGB - User Presets Template
+  // File location: ~/.config/hyperx-rgb/presets.json
+  //
+  // Physical Keyboard Zone Layout:
+  //   [Zone 0: WASD, Zone 1: Left, Zone 2: Center, Zone 3: Right]
+  // =========================================================================
+
+  // Example 1: Static 4-Zone Color Palette (Hex RRGGBB)
+  "custom-neon": [
+    "00FFFF", // WASD: Cyan
+    "FF007F", // Left: Neon Pink
+    "8B00FF", // Center: Violet
+    "00FF66"  // Right: Mint Green
+  ],
+
+  // Example 2: Continuous Perceptual Wave Animation
+  "ocean-breeze": {
+    "type": "wave",
+    "colors": [
+      "001F3F",
+      "0074D9",
+      "7FDBFF",
+      "39CCCC",
+      "0074D9",
+      "001F3F"
+    ],
+    "speed": 0.04,
+    "direction": "ltr",
+    "curve": "sine",
+    "color_space": "oklch",
+    "floor": 0.08
+  },
+
+  // Example 3: Keyframed Sequence Animation
+  "amber-pulse": {
+    "type": "sequence",
+    "speed": 0.05,
+    "curve": "sine",
+    "color_space": "oklch",
+    "keyframes": [
+      { "at": 0.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" },
+      { "at": 0.50, "zones": ["FF9E00", "FF6B00", "FFB703", "FF9E00"], "ease": "spring" },
+      { "at": 1.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" }
+    ]
+  }
+}

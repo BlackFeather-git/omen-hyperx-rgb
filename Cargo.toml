@@ -1,9 +1,9 @@
 [package]
 name = "hyperx-rgb"
-version = "3.0.0"
+version = "0.1.0"
 edition = "2021"
-authors = ["Raven", "Antigravity"]
-description = "High-performance userspace CLI for HP OMEN / HyperX 4-Zone RGB Keyboard"
+authors = ["Amish (@BlackFeather-git)"]
+description = "High-performance platform driver & userspace CLI for HP OMEN / HyperX 4-Zone RGB Keyboard"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
@@ -17,19 +18,12 @@ pub struct IpcEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum DaemonMsg {
-    SetStatic {
-        colors: [String; 4],
-        preset: String,
-    },
-    SetAnimated {
-        preset: String,
-    },
-    SetCava {
-        enabled: bool,
-    },
-    SetPower {
-        enabled: bool,
-    },
+    SetStatic { colors: [String; 4], preset: String },
+    SetAnimated { preset: String },
+    SetCava { enabled: bool },
+    SetPower { enabled: bool },
+    SetLocked { locked: bool },
+    ForceRestore,
     GetTelemetry,
     Stop,
     Ping,
@@ -41,33 +35,30 @@ pub struct DaemonReply {
     pub msg: String,
 }
 
+/// Dynamically resolves the socket path based on the actual User ID.
 pub fn get_socket_path() -> PathBuf {
+    // 1. Try XDG_RUNTIME_DIR first (standard for systemd user sessions)
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         if !dir.is_empty() {
-            let p = PathBuf::from(dir).join("hyperx-rgb.sock");
-            return p;
+            return PathBuf::from(dir).join("hyperx-rgb.sock");
         }
     }
 
-    if let Ok(sudo_u) = std::env::var("SUDO_USER") {
-        if !sudo_u.is_empty() {
-            let user_dir = PathBuf::from("/run/user/1000/hyperx-rgb.sock");
-            if user_dir.parent().map(|p| p.exists()).unwrap_or(false) {
-                return user_dir;
-            }
-        }
+    // 2. Fallback to dynamic /run/user/<uid> (No hardcoded 1000)
+    let uid = unsafe { libc::getuid() };
+    let run_user = PathBuf::from(format!("/run/user/{}", uid));
+    if run_user.exists() {
+        return run_user.join("hyperx-rgb.sock");
     }
 
-    let user_1000 = PathBuf::from("/run/user/1000/hyperx-rgb.sock");
-    if user_1000.parent().map(|p| p.exists()).unwrap_or(false) {
-        return user_1000;
-    }
-
+    // 3. Last resort (e.g., running as root via sudo)
     PathBuf::from("/tmp/hyperx-rgb.sock")
 }
 
 pub fn create_socket_listener() -> io::Result<UnixListener> {
     let path = get_socket_path();
+
+    // Check if socket is stale (exists but no one is listening)
     if path.exists() {
         if UnixStream::connect(&path).is_ok() {
             return Err(io::Error::new(
@@ -80,13 +71,45 @@ pub fn create_socket_listener() -> io::Result<UnixListener> {
 
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
-    // Grant 0666 permissions so non-root or different UID sessions can communicate
+
+    // Grant 0660 permissions (secure user/group access)
     if let Ok(meta) = fs::metadata(&path) {
         let mut perms = meta.permissions();
-        perms.set_mode(0o666);
+        perms.set_mode(0o660);
         let _ = fs::set_permissions(&path, perms);
     }
+
     Ok(listener)
+}
+
+/// Security check: Verifies the peer's UID matches ours (or they are root).
+pub fn check_peer_credentials(stream: &UnixStream) -> io::Result<()> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+
+    let res = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+
+    if res != 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let my_uid = unsafe { libc::getuid() };
+    if cred.uid != my_uid && cred.uid != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "IPC caller does not match daemon user UID",
+        ));
+    }
+
+    Ok(())
 }
 
 pub fn cleanup_socket() {
@@ -97,6 +120,7 @@ pub fn cleanup_socket() {
 pub fn send_daemon_msg(msg: &DaemonMsg) -> io::Result<DaemonReply> {
     let path = get_socket_path();
     let mut stream = UnixStream::connect(&path)?;
+
     stream.set_read_timeout(Some(std::time::Duration::from_millis(200)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
 
@@ -104,11 +128,14 @@ pub fn send_daemon_msg(msg: &DaemonMsg) -> io::Result<DaemonReply> {
         version: IPC_PROTOCOL_VERSION,
         msg: msg.clone(),
     };
-    let json = serde_json::to_string(&envelope).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    writeln!(stream, "{}", json)?;
+
+    // Direct serialization to stream
+    serde_json::to_writer(&mut stream, &envelope)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    writeln!(stream)?;
     stream.flush()?;
 
-    let mut reader = BufReader::new(stream.take(1024));
+    let mut reader = BufReader::new(stream.take(2048));
     let mut resp = String::new();
     reader.read_line(&mut resp)?;
 
@@ -139,5 +166,23 @@ mod tests {
         let json_v2 = r#"{"version":2,"msg":{"type":"Ping"}}"#;
         let parsed: IpcEnvelope = serde_json::from_str(json_v2).unwrap();
         assert_ne!(parsed.version, IPC_PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn test_ipc_set_locked_and_force_restore() {
+        let env_lock = IpcEnvelope {
+            version: IPC_PROTOCOL_VERSION,
+            msg: DaemonMsg::SetLocked { locked: true },
+        };
+        let s = serde_json::to_string(&env_lock).unwrap();
+        assert!(s.contains("\"type\":\"SetLocked\""));
+        assert!(s.contains("\"payload\":{\"locked\":true}"));
+
+        let env_restore = IpcEnvelope {
+            version: IPC_PROTOCOL_VERSION,
+            msg: DaemonMsg::ForceRestore,
+        };
+        let s2 = serde_json::to_string(&env_restore).unwrap();
+        assert!(s2.contains("\"type\":\"ForceRestore\""));
     }
 }

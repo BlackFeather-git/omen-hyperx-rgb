@@ -15,17 +15,15 @@ pub fn ensure_cava_config() -> io::Result<PathBuf> {
     let path = cava_config_path();
     fs::create_dir_all(get_config_dir())?;
 
-    // CAVA 2.0 4-Band Graphic Equaliser:
-    // Zone 0 (WASD):   Sub-bass rumble (kick drums, 808s, low sweeps: 20 Hz – 120 Hz)
-    // Zone 1 (Left):   Mid-bass & Snare punch (120 Hz – 500 Hz)
-    // Zone 2 (Center): Midrange vocals & lead synths (500 Hz – 3000 Hz)
-    // Zone 3 (Right):  Treble & High sparkle (3000 Hz – 16000 Hz)
-    let config_content = r#"# CAVA 2.0 4-Band Graphic Equaliser for HP OMEN / HyperX 4-Zone RGB
+    // CAVA Fast Bass Equaliser for HP OMEN / HyperX 4-Zone RGB
+    // Concentrates 100% of FFT spectrum on pure sub-bass & bass frequencies (20 Hz - 200 Hz)
+    // with 60 FPS polling and minimal noise-reduction latency for zero-lag beat response.
+    let config_content = r#"# CAVA Fast Bass Pulse for HP OMEN / HyperX 4-Zone RGB
 [general]
-framerate = 30
+framerate = 60
 bars = 4
 lower_cutoff_freq = 20
-higher_cutoff_freq = 16000
+higher_cutoff_freq = 200
 
 [input]
 method = pulse
@@ -36,27 +34,68 @@ method = raw
 raw_target = /dev/stdout
 data_format = binary
 bit_format = 8bit
+channels = mono
 
 [smoothing]
-noise_reduction = 0
+noise_reduction = 0.10
 monstercat = 0
-gravity = 140
+gravity = 250
 
 [eq]
 1 = 1.0
-2 = 1.6
-3 = 2.4
-4 = 3.2
+2 = 1.2
+3 = 1.4
+4 = 1.6
 "#;
     fs::write(&path, config_content)?;
     Ok(path)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CavaFrame {
-    Fresh([u8; 4]),
-    Stale([u8; 4]),
+    Fresh([f64; 4]),
+    Stale([f64; 4]),
     Ended,
+}
+
+#[derive(Debug, Clone)]
+pub struct BassWave {
+    buffer: [f64; 4],
+}
+
+impl BassWave {
+    pub fn new() -> Self {
+        Self { buffer: [0.0; 4] }
+    }
+
+    /// Advances the bass ripple wave by one frame.
+    /// `raw_amplitudes`: 4-byte frame from CAVA (pure bass frequencies 20 Hz - 200 Hz).
+    /// Returns 4 zone multipliers [WASD, Left, Center, Right] in range [0.0, 1.0].
+    pub fn step(&mut self, raw_amplitudes: [u8; 4]) -> [f64; 4] {
+        let lut = get_amp_lut();
+
+        // Detect peak bass punch across the 20 - 200 Hz spectrum
+        let peak_raw = raw_amplitudes[0]
+            .max(raw_amplitudes[1])
+            .max(raw_amplitudes[2])
+            .max(raw_amplitudes[3]);
+
+        let instant_bass = lut[peak_raw as usize];
+
+        // Propagate wave from WASD -> Left -> Center -> Right with decay
+        let w3 = (self.buffer[3] * 0.40).max(self.buffer[2] * 0.82);
+        let w2 = (self.buffer[2] * 0.40).max(self.buffer[1] * 0.88);
+        let w1 = (self.buffer[1] * 0.40).max(self.buffer[0] * 0.94);
+        let w0 = instant_bass;
+
+        self.buffer = [w0, w1, w2, w3];
+        self.buffer
+    }
+
+    #[allow(dead_code)]
+    pub fn current(&self) -> [f64; 4] {
+        self.buffer
+    }
 }
 
 pub struct CavaStream {
@@ -65,6 +104,8 @@ pub struct CavaStream {
     carry: [u8; 3],
     carry_len: usize,
     last_frame: [u8; 4],
+    bass_wave: BassWave,
+    is_dead: bool,
 }
 
 impl CavaStream {
@@ -95,11 +136,18 @@ impl CavaStream {
             carry: [0; 3],
             carry_len: 0,
             last_frame: [0, 0, 0, 0],
+            bass_wave: BassWave::new(),
+            is_dead: false,
         })
     }
 
     /// Drains OS pipe non-blockingly with permanent 4-byte frame alignment via a carry buffer.
+    /// Panic-safe boundary reconstitution across fragmented reads.
     pub fn read_latest_frame(&mut self) -> CavaFrame {
+        if self.is_dead {
+            return CavaFrame::Ended;
+        }
+
         let mut temp = [0u8; 1024];
         let mut latest_chunk = None;
         let mut stream_ended = false;
@@ -111,7 +159,7 @@ impl CavaStream {
                     break;
                 }
                 Ok(n) => {
-                    // Combine carry bytes with newly read bytes
+                    // Combine carry bytes with newly read bytes (1027 bytes on stack)
                     let mut combined = [0u8; 1024 + 3];
                     let total = self.carry_len + n;
                     combined[..self.carry_len].copy_from_slice(&self.carry[..self.carry_len]);
@@ -136,6 +184,7 @@ impl CavaStream {
                     }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     stream_ended = true;
                     break;
@@ -143,15 +192,21 @@ impl CavaStream {
             }
         }
 
-        if stream_ended && latest_chunk.is_none() {
-            return CavaFrame::Ended;
+        if stream_ended {
+            self.is_dead = true;
+            let _ = self.child.wait(); // Reap zombie child process
+            if latest_chunk.is_none() {
+                return CavaFrame::Ended;
+            }
         }
 
         if let Some(f) = latest_chunk {
             self.last_frame = f;
-            CavaFrame::Fresh(f)
+            let wave = self.bass_wave.step(f);
+            CavaFrame::Fresh(wave)
         } else {
-            CavaFrame::Stale(self.last_frame)
+            let wave = self.bass_wave.step([0, 0, 0, 0]);
+            CavaFrame::Stale(wave)
         }
     }
 }
@@ -163,52 +218,39 @@ impl Drop for CavaStream {
     }
 }
 
-// Precomputed 256-entry power curve LUT: (i / 255.0).powf(0.55)
+// Precomputed 256-entry power curve LUT: (i / 255.0).powf(1.7)
 static AMP_LUT: std::sync::OnceLock<[f64; 256]> = std::sync::OnceLock::new();
 fn get_amp_lut() -> &'static [f64; 256] {
     AMP_LUT.get_or_init(|| {
         let mut lut = [0.0; 256];
         for i in 0..256 {
-            lut[i] = (i as f64 / 255.0).powf(0.55);
+            let norm = i as f64 / 255.0;
+            // High-contrast gamma curve: suppresses low idle hum & delivers punchy kick contrast
+            lut[i] = norm.powf(1.7);
         }
         lut
     })
 }
 
-/// Smoothstep hermite curve between edge0 and edge1
-#[allow(dead_code)]
-fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Quantizes an 8-bit color channel to 32 discrete perceptual steps,
-/// preserving 255 at the ceiling and snapping micro-fluctuations so dirty-zone suppression fires.
-#[allow(dead_code)]
-#[inline(always)]
-fn quantize_channel(c: u8) -> u8 {
-    (c & 0xF8) | (c >> 5)
-}
-
-/// Modulate base colors with 4-Band Equaliser:
-/// Smooth analog interpolation preserves full 256-level gradient fidelity and true preset color tones,
-/// with zero stepped jumping or color distortion.
+/// Modulate base colors with Bass-Only Propagating Shockwave:
+/// - Zone 0 (WASD):   Epicenter of the bass kick (instant 0-latency reaction)
+/// - Zone 1 (Left):   First wave crest immediately following WASD
+/// - Zone 2 (Center): Wave propagating outward across chassis
+/// - Zone 3 (Right):  Wave dissipating at right perimeter / numpad
+/// Ambient floor is reduced to 4% so keys stay dark between beats and flash with high contrast.
 pub fn modulate_colors(
     base: &[Color; 4],
-    raw_amplitudes: [u8; 4],
+    wave_multipliers: [f64; 4],
 ) -> [Color; 4] {
-    let lut = get_amp_lut();
     let mut out = *base;
 
     for i in 0..4 {
-        let raw = raw_amplitudes[i];
-        let factor = lut[raw as usize];
+        let factor = wave_multipliers[i].clamp(0.0, 1.0);
 
-        // Ambient floor so keys remain gently illuminated between beats (15% ambient floor)
-        let min_c = base[i].scale(0.15);
+        // 8% ambient floor ensures snappy dark-to-bright dynamic range
+        let min_c = base[i].scale(0.08);
         let target_c = base[i];
 
-        // Buttery-smooth analog transition across all 256 levels
         out[i] = Color::lerp(min_c, target_c, factor);
     }
 
@@ -220,23 +262,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_quantize_channel_limits() {
-        assert_eq!(quantize_channel(0), 0);
-        assert_eq!(quantize_channel(255), 255);
-        // Micro-fluctuations within 8 values should produce identical results
-        assert_eq!(quantize_channel(100), quantize_channel(101));
-    }
-
-    #[test]
-    fn test_smoothstep() {
-        assert_eq!(smoothstep(0.0, 1.0, 0.0), 0.0);
-        assert_eq!(smoothstep(0.0, 1.0, 1.0), 1.0);
-        assert_eq!(smoothstep(0.0, 1.0, 0.5), 0.5);
-    }
-
-    #[test]
     fn test_carry_buffer_fragmented_stream() {
-        // Simulates fragmented pipe reads: [1, 2], then [3, 4, 10, 20], then [30, 40]
         let mut carry = [0u8; 3];
         let mut carry_len = 0usize;
 
@@ -289,9 +315,39 @@ mod tests {
             Color::new(64, 128, 255),
             Color::new(255, 255, 255),
         ];
-        let amp = [120, 200, 50, 10];
-        let out1 = modulate_colors(&base, amp);
-        let out2 = modulate_colors(&base, amp);
+        let wave = [0.8, 0.5, 0.2, 0.1];
+        let out1 = modulate_colors(&base, wave);
+        let out2 = modulate_colors(&base, wave);
         assert_eq!(out1, out2);
+    }
+
+    #[test]
+    fn test_bass_wave_propagation() {
+        let mut wave = BassWave::new();
+        // Step 0: Massive kick drum hit at t=0
+        let frame0 = wave.step([255, 255, 100, 20]);
+        assert_eq!(frame0[0], 1.0); // WASD lights up first!
+        assert_eq!(frame0[1], 0.0);
+        assert_eq!(frame0[2], 0.0);
+        assert_eq!(frame0[3], 0.0);
+
+        // Step 1: Bass sound cuts off (0, 0, 0, 0) -> wave shifts right!
+        let frame1 = wave.step([0, 0, 0, 0]);
+        assert_eq!(frame1[0], 0.0);
+        assert!(frame1[1] > 0.90); // Left receives the wave!
+        assert_eq!(frame1[2], 0.0);
+        assert_eq!(frame1[3], 0.0);
+
+        // Step 2: Wave advances to Center!
+        let frame2 = wave.step([0, 0, 0, 0]);
+        assert!(frame2[2] > 0.75); // Center receives the wave!
+
+        // Step 3: Wave advances to Right!
+        let frame3 = wave.step([0, 0, 0, 0]);
+        assert!(frame3[3] > 0.60); // Right receives the wave!
+
+        // Step 4: Decay
+        let frame4 = wave.step([0, 0, 0, 0]);
+        assert!(frame4[3] < frame3[3]);
     }
 }

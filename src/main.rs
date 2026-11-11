@@ -11,14 +11,19 @@ mod pacer;
 mod power;
 mod presets;
 mod session;
+mod sddm;
 mod state;
 
 use std::env;
+use std::io::{self, Write};
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use anim::ANIM_PRESETS;
 use color::Color;
-use config::{is_anim_running, save_current_static, save_user_preset, stop_animation};
+use config::{is_anim_running, save_user_preset, stop_animation};
 use daemon::start_daemon_if_needed;
 use harmonizer::{HarmonyMode, PaletteHarmonizer};
 use hw::{is_driver_loaded, read_all_zones, set_4zones, write_node};
@@ -79,18 +84,351 @@ fn print_status() {
         "0 writes/sec (0.0% EC duty cycle - Idle)".to_string()
     };
 
-    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v3.0) ===\x1b[0m");
+    println!("\x1b[1;36m=== HP OMEN / HyperX 4-Zone RGB Keyboard (Rust v4.2) ===\x1b[0m");
     println!("  \x1b[1mUnified Daemon:     \x1b[0m {}", daemon_str);
     println!("  \x1b[1mActive Preset/Mode: \x1b[0m {} ({})", st.preset, st.mode);
     println!("  \x1b[1mCAVA Audio Sync:    \x1b[0m {}", cava_str);
     println!("  \x1b[1mPower Monitor:      \x1b[0m {}", power_str);
     println!("  \x1b[1mHardware Power:     \x1b[0m {} - {}%", ac, bat);
     println!("  \x1b[1mEC Bus Telemetry:   \x1b[0m {}", telemetry_str);
-    println!("  \x1b[1mHardware Backlight: \x1b[0m Fn + F9 toggled (Off -> 50% -> 100%)");
+    println!("  \x1b[1mHardware Backlight: \x1b[0m Fn + F9 physical toggle (50% ⇄ 100% | 'hyperx-rgb off' for black)");
     println!("  \x1b[1mZone 0 (WASD):      \x1b[0m {} {}", c0.to_ansi_block(), c0);
     println!("  \x1b[1mZone 1 (Left):      \x1b[0m {} {}", c1.to_ansi_block(), c1);
     println!("  \x1b[1mZone 2 (Center):    \x1b[0m {} {}", c2.to_ansi_block(), c2);
     println!("  \x1b[1mZone 3 (Right):     \x1b[0m {} {}", c3.to_ansi_block(), c3);
+}
+
+static STUDIO_RUNNING: AtomicBool = AtomicBool::new(true);
+
+extern "C" fn handle_studio_sigint(_: libc::c_int) {
+    STUDIO_RUNNING.store(false, Ordering::SeqCst);
+}
+
+fn get_terminal_width() -> usize {
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
+            ws.ws_col as usize
+        } else {
+            80
+        }
+    }
+}
+
+#[inline]
+fn char_width(c: char) -> usize {
+    let cp = c as u32;
+    if cp < 0x20 || (0x7F..=0x9F).contains(&cp) {
+        0
+    } else if (0x1100..=0x115F).contains(&cp)
+        || cp == 0x2329
+        || cp == 0x232A
+        || cp == 0x26A1 // ⚡ High Voltage
+        || cp == 0x26A0 // ⚠️ Warning
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE19).contains(&cp)
+        || (0xFE30..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x1F000..=0x1FAFF).contains(&cp) // Emojis (🔋, etc.)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn visible_len(s: &str) -> usize {
+    let mut in_escape = false;
+    let mut len = 0;
+    for c in s.chars() {
+        if c == '\x1b' {
+            in_escape = true;
+        } else if in_escape {
+            if c.is_ascii_alphabetic() {
+                in_escape = false;
+            }
+        } else {
+            len += char_width(c);
+        }
+    }
+    len
+}
+
+fn center_text(s: &str, width: usize) -> String {
+    let vlen = visible_len(s);
+    if vlen >= width {
+        return s.to_string();
+    }
+    let total_pad = width - vlen;
+    let left_pad = total_pad / 2;
+    let right_pad = total_pad - left_pad;
+    format!("{}{}{}", " ".repeat(left_pad), s, " ".repeat(right_pad))
+}
+
+fn make_box_line(left: &str, fill: char, right: &str, inner_w: usize) -> String {
+    format!("{}{}{}\n", left, fill.to_string().repeat(inner_w + 2), right)
+}
+
+fn make_box_row(content: &str, inner_w: usize) -> String {
+    let vlen = visible_len(content);
+    let pad = inner_w.saturating_sub(vlen);
+    format!("│ {}{} │\n", content, " ".repeat(pad))
+}
+
+fn make_two_col(
+    left_label: &str,
+    left_val: &str,
+    right_label: &str,
+    right_val: &str,
+    inner_w: usize,
+) -> String {
+    let left_w = (inner_w * 48) / 100;
+    let right_w = inner_w - left_w;
+
+    let left_vlen = visible_len(left_label) + visible_len(left_val);
+    let left_pad = left_w.saturating_sub(left_vlen);
+    let left_part = format!("{}{}{}", left_label, left_val, " ".repeat(left_pad));
+
+    let right_vlen = visible_len(right_label) + visible_len(right_val);
+    let right_pad = right_w.saturating_sub(right_vlen);
+    let right_part = format!("{}{}{}", right_label, right_val, " ".repeat(right_pad));
+
+    let total = format!("{}{}", left_part, right_part);
+    make_box_row(&total, inner_w)
+}
+
+fn run_studio(once: bool) {
+    use std::io::IsTerminal;
+    let is_term = std::io::stdout().is_terminal();
+
+    if !once && is_term {
+        unsafe {
+            libc::signal(libc::SIGINT, handle_studio_sigint as *const () as libc::sighandler_t);
+            libc::signal(libc::SIGTERM, handle_studio_sigint as *const () as libc::sighandler_t);
+        }
+        // Hide terminal cursor and clear screen
+        print!("\x1b[?25l\x1b[2J");
+        let _ = io::stdout().flush();
+    }
+
+    let mut tick_counter: usize = 0;
+    let mut last_term_w = 0;
+    let mut cached_daemon_status = String::new();
+    let mut cached_telemetry_str = String::new();
+    let mut cached_power_str = String::new();
+    let mut cached_preset_str = String::new();
+    let mut cached_cava_str = String::new();
+
+    while STUDIO_RUNNING.load(Ordering::SeqCst) {
+        // Query slower IPC and system power state every 15 ticks (~240ms at 60 Hz)
+        if tick_counter % 15 == 0 {
+            let st = load_state();
+            let pid = is_anim_running();
+            cached_daemon_status = if let Some(p) = pid {
+                format!("\x1b[1;32mOnline (PID {})\x1b[0m", p)
+            } else {
+                "\x1b[1;30mOffline (Static)\x1b[0m".to_string()
+            };
+
+            let ac = if power::is_ac_online() { "AC (⚡)" } else { "Battery (🔋)" };
+            let bat = power::get_battery_capacity();
+            cached_power_str = format!("{} - {}%", ac, bat);
+
+            let raw_telemetry = if pid.is_some() {
+                if let Ok(reply) = send_daemon_msg(&DaemonMsg::GetTelemetry) {
+                    reply.msg
+                } else {
+                    "Active".to_string()
+                }
+            } else {
+                "0 w/s (0.0% EC duty)".to_string()
+            };
+            let short_telemetry = raw_telemetry
+                .replace("writes/sec", "w/s")
+                .replace("EC duty cycle", "EC duty");
+            cached_telemetry_str = format!("\x1b[1;33m{}\x1b[0m", short_telemetry);
+
+            cached_cava_str = if st.cava_enabled {
+                "\x1b[1;32mActive (Stereo 2.1)\x1b[0m".to_string()
+            } else {
+                "\x1b[1;30mDisabled\x1b[0m".to_string()
+            };
+
+            let mode_tag = if st.mode == "animated" { "anim" } else { "static" };
+            cached_preset_str = format!("{} ({})", st.preset, mode_tag);
+        }
+        tick_counter = tick_counter.wrapping_add(1);
+
+        // Always read live hardware zones at silky 60 Hz
+        let zones = read_all_zones().unwrap_or_else(|_| [
+            "000000".to_string(),
+            "000000".to_string(),
+            "000000".to_string(),
+            "000000".to_string(),
+        ]);
+
+        let c0 = Color::from_hex(&zones[0]).unwrap_or(Color::BLACK);
+        let c1 = Color::from_hex(&zones[1]).unwrap_or(Color::BLACK);
+        let c2 = Color::from_hex(&zones[2]).unwrap_or(Color::BLACK);
+        let c3 = Color::from_hex(&zones[3]).unwrap_or(Color::BLACK);
+
+        let (l0, _, _) = c0.to_oklch();
+        let (l1, _, _) = c1.to_oklch();
+        let (l2, _, _) = c2.to_oklch();
+        let (l3, _, _) = c3.to_oklch();
+
+        // Dynamic responsive geometry adapting to terminal resize
+        let term_w = get_terminal_width();
+        if term_w != last_term_w && !once && is_term {
+            print!("\x1b[2J"); // Clear artifacts when terminal dimensions shift
+            last_term_w = term_w;
+        }
+
+        let box_w = term_w.clamp(68, 120);
+        let inner_w = box_w.saturating_sub(4);
+
+        let gap = 2;
+        let total_gaps = 3 * gap;
+        let zone_w = (inner_w.saturating_sub(total_gaps)) / 4;
+        let actual_grid_w = zone_w * 4 + total_gaps;
+        let grid_pad_left = (inner_w.saturating_sub(actual_grid_w)) / 2;
+        let grid_indent = " ".repeat(grid_pad_left);
+
+        let mut out = String::with_capacity(4096);
+        if !once && is_term {
+            out.push_str("\x1b[H"); // Cursor home (flicker-free redraw)
+        }
+
+        // Top Border
+        out.push_str(&make_box_line("\x1b[1;36m┌", '─', "┐\x1b[0m", inner_w));
+
+        // Header Title
+        let title = "\x1b[1;37mHP OMEN / HYPERX RGB STUDIO COCKPIT v4.2 (Rust 60Hz)\x1b[0m";
+        out.push_str(&make_box_row(&center_text(title, inner_w), inner_w));
+
+        // Separator
+        out.push_str(&make_box_line("\x1b[1;36m├", '─', "┤\x1b[0m", inner_w));
+
+        // Metadata rows (Two-column layout, borders mathematically locked)
+        out.push_str(&make_two_col(
+            "\x1b[1mDaemon: \x1b[0m",
+            &cached_daemon_status,
+            "\x1b[1mEC Bus: \x1b[0m",
+            &cached_telemetry_str,
+            inner_w,
+        ));
+        out.push_str(&make_two_col(
+            "\x1b[1mPreset: \x1b[0m",
+            &cached_preset_str,
+            "\x1b[1mPower:  \x1b[0m",
+            &cached_power_str,
+            inner_w,
+        ));
+        out.push_str(&make_two_col(
+            "\x1b[1mAudio:  \x1b[0m",
+            &cached_cava_str,
+            "\x1b[1mDecay:  \x1b[0m",
+            "120ms (Analog)",
+            inner_w,
+        ));
+
+        // Separator before Zone Visualizer
+        out.push_str(&make_box_line("\x1b[1;36m├", '─', "┤\x1b[0m", inner_w));
+
+        // Zone Headers
+        let header_row = format!(
+            "{}\x1b[1;33m{}\x1b[0m{}\x1b[1;33m{}\x1b[0m{}\x1b[1;33m{}\x1b[0m{}\x1b[1;33m{}\x1b[0m",
+            grid_indent,
+            center_text("[ ZONE 0: WASD ]", zone_w),
+            " ".repeat(gap),
+            center_text("[ ZONE 1: LEFT ]", zone_w),
+            " ".repeat(gap),
+            center_text("[ ZONE 2: CENTER ]", zone_w),
+            " ".repeat(gap),
+            center_text("[ ZONE 3: RIGHT ]", zone_w),
+        );
+        out.push_str(&make_box_row(&header_row, inner_w));
+
+        // Zone Swatches (2 rows of rich TrueColor blocks)
+        let swatch_row = format!(
+            "{}{}{}{}{}{}{}{}",
+            grid_indent,
+            c0.to_ansi_wide_bar(zone_w),
+            " ".repeat(gap),
+            c1.to_ansi_wide_bar(zone_w),
+            " ".repeat(gap),
+            c2.to_ansi_wide_bar(zone_w),
+            " ".repeat(gap),
+            c3.to_ansi_wide_bar(zone_w),
+        );
+        out.push_str(&make_box_row(&swatch_row, inner_w));
+        out.push_str(&make_box_row(&swatch_row, inner_w));
+
+        // Zone Hex Codes
+        let hex_row = format!(
+            "{}{}{}{}{}{}{}{}",
+            grid_indent,
+            center_text(&format!("#{}", c0.to_hex()), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("#{}", c1.to_hex()), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("#{}", c2.to_hex()), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("#{}", c3.to_hex()), zone_w),
+        );
+        out.push_str(&make_box_row(&hex_row, inner_w));
+
+        // Zone Perceptual Lightness
+        let lch_row = format!(
+            "{}{}{}{}{}{}{}{}",
+            grid_indent,
+            center_text(&format!("L: {:.2}", l0), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("L: {:.2}", l1), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("L: {:.2}", l2), zone_w),
+            " ".repeat(gap),
+            center_text(&format!("L: {:.2}", l3), zone_w),
+        );
+        out.push_str(&make_box_row(&lch_row, inner_w));
+
+        // Bottom Border
+        out.push_str(&make_box_line("\x1b[1;36m└", '─', "┘\x1b[0m", inner_w));
+
+        if !once && is_term {
+            out.push_str("\x1b[2m  Live rendering at 60 Hz. Press Ctrl+C to exit.\x1b[0m\x1b[K\n");
+        }
+
+        print!("{}", out);
+        let _ = io::stdout().flush();
+
+        if once || !is_term {
+            break;
+        }
+
+        // 60 Hz visual telemetry loop (16.6ms)
+        thread::sleep(Duration::from_millis(16));
+    }
+
+    if is_term {
+        print!("\x1b[?25h\n"); // Restore cursor
+        let _ = io::stdout().flush();
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[test]
+    fn test_visible_len_checks() {
+        assert_eq!(visible_len("Hello"), 5);
+        assert_eq!(visible_len("\x1b[1mPower:  \x1b[0m"), 8);
+        assert_eq!(visible_len("AC (⚡) - 80%"), 13);
+    }
 }
 
 fn print_help() {
@@ -109,12 +447,15 @@ fn print_help() {
     let custom_anims_str = if custom_anims.is_empty() { "none".to_string() } else { custom_anims.join(", ") };
 
     println!(
-        r#"hyperx-rgb 3.0 (Rust) - Unified Dynamic 4-Zone RGB Controller
+        r#"hyperx-rgb 4.2 (Rust) - Unified Dynamic 4-Zone RGB Controller
 
 Usage:
   hyperx-rgb status                   Show live RGB status, CAVA sync, & battery telemetry
+  hyperx-rgb studio                   Open real-time interactive TrueColor RGB Cockpit
   hyperx-rgb list                     Browse all presets in an interactive scrollable color catalog
-  hyperx-rgb restore                  Instantly restore active state (< 1ms, for sleep hook)
+  hyperx-rgb sddm                     Synchronize lighting to active SDDM display manager theme
+  hyperx-rgb boot                     Alias for SDDM theme synchronization during system boot
+  hyperx-rgb restore                  Restore active desktop state (or SDDM theme during early boot)
   hyperx-rgb all <hex>                Set all zones to solid color
   hyperx-rgb wasd <hex>               Set WASD keys (Zone 0)
   hyperx-rgb left <hex>               Set Left cluster (Zone 1)
@@ -126,9 +467,9 @@ Usage:
   hyperx-rgb save <name>              Save current colors as custom user preset
 
 Dynamic Audio & Power Features:
-  hyperx-rgb cava                     Toggle Zero-Lag CAVA Audio Reactivity ON (pulses active preset)
+  hyperx-rgb cava                     Toggle Zero-Lag CAVA Stereo Audio Reactivity (pulses active preset)
   hyperx-rgb cava stop                Turn off audio reactivity (returns to steady preset)
-  hyperx-rgb monitor [on|off]         Toggle AC Lightning & Battery Guard
+  hyperx-rgb power [on|off]           Toggle AC Lightning & Battery Guard
   hyperx-rgb stop                     Stop daemon & return to static mode
 
 Hardware Control:
@@ -347,7 +688,7 @@ fn apply_static_colors(colors: [String; 4], name: &str) {
     st.preset = name.to_string();
     st.colors = colors.clone();
     let _ = save_state(&st);
-    let _ = save_current_static();
+    let _ = crate::config::save_static_state(&colors);
 
     // If daemon is running, notify it immediately via Unix domain socket to cross-fade (< 0.05ms)
     let ipc_res = send_daemon_msg(&DaemonMsg::SetStatic {
@@ -376,9 +717,8 @@ fn apply_animated_preset(name: &str) {
     });
 
     if ipc_res.is_err() {
-        // Daemon not running yet: write initial frame0 and spawn daemon
-        let frame0 = anim::get_anim_frame(name, 0.0);
-        let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
+        // Daemon not running yet: start daemon directly.
+        // The daemon reads active hardware colors and executes a smooth liquid OKLCH cross-fade.
         start_daemon_if_needed();
     }
 
@@ -400,29 +740,71 @@ fn main() {
         return;
     }
 
+    if cmd == "lock" {
+        let is_root = unsafe { libc::geteuid() == 0 };
+        if is_root {
+            let _ = sddm::apply_sddm_theme();
+        } else {
+            let _ = send_daemon_msg(&DaemonMsg::SetLocked { locked: true });
+        }
+        return;
+    }
+
+    if cmd == "unlock" {
+        let is_root = unsafe { libc::geteuid() == 0 };
+        if is_root {
+            let st = load_state();
+            let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
+        } else {
+            let _ = send_daemon_msg(&DaemonMsg::SetLocked { locked: false });
+            let _ = send_daemon_msg(&DaemonMsg::ForceRestore);
+        }
+        return;
+    }
+
     if cmd == "restore" {
-        let st = load_state();
         let is_root = unsafe { libc::geteuid() == 0 };
         let is_system_boot = is_root && env::var("SUDO_USER").is_err();
 
-        if st.mode == "animated" {
-            // Apply initial frame (< 1ms) so hardware firmware rainbow is overridden immediately
-            let frame0 = anim::get_anim_frame(&st.preset, 0.0);
-            let _ = set_4zones(&frame0[0], &frame0[1], &frame0[2], &frame0[3]);
+        if is_system_boot {
+            // Early boot service: synchronize to active SDDM display manager theme
+            let _ = sddm::apply_sddm_theme();
+            return;
+        }
 
-            if !is_system_boot {
-                apply_animated_preset(&st.preset);
-            }
+        let st = load_state();
+        if st.mode == "animated" {
+            // User session login: smoothly cross-fade into live animation
+            apply_animated_preset(&st.preset);
         } else {
-            let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
-            if !is_system_boot && st.power_enabled {
-                let ipc_res = send_daemon_msg(&DaemonMsg::SetStatic {
-                    colors: st.colors.clone(),
-                    preset: st.preset.clone(),
-                });
+            if st.power_enabled {
+                let ipc_res = send_daemon_msg(&DaemonMsg::ForceRestore);
                 if ipc_res.is_err() {
+                    // Daemon will start and smoothly cross-fade from whatever is physically on the keyboard
                     start_daemon_if_needed();
                 }
+            } else {
+                let _ = set_4zones(&st.colors[0], &st.colors[1], &st.colors[2], &st.colors[3]);
+            }
+        }
+        return;
+    }
+
+    if cmd == "sddm" || cmd == "boot" {
+        match sddm::apply_sddm_theme() {
+            Ok(cols) => {
+                println!("✓ Synchronized keyboard RGB to active SDDM display theme:");
+                println!(
+                    "  WASD: #{}, Left: #{}, Center: #{}, Right: #{}",
+                    cols[0].to_hex(),
+                    cols[1].to_hex(),
+                    cols[2].to_hex(),
+                    cols[3].to_hex()
+                );
+            }
+            Err(e) => {
+                eprintln!("Error synchronizing SDDM theme: {}", e);
+                process::exit(1);
             }
         }
         return;
@@ -452,7 +834,13 @@ fn main() {
         return;
     }
 
-    if cmd == "monitor" {
+    if cmd == "studio" || cmd == "cockpit" {
+        let once = args.iter().any(|a| a == "--once");
+        run_studio(once);
+        return;
+    }
+
+    if cmd == "power" || (cmd == "monitor" && args.get(2).map(|s| matches!(s.to_lowercase().as_str(), "on" | "off" | "stop" | "kill" | "toggle" | "start")).unwrap_or(false)) {
         let sub = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "toggle".to_string());
         let mut st = load_state();
 
@@ -470,6 +858,12 @@ fn main() {
             println!("✓ Power & Battery monitoring ENABLED in unified daemon.");
         }
         print_status();
+        return;
+    }
+
+    if cmd == "monitor" {
+        let once = args.iter().any(|a| a == "--once");
+        run_studio(once);
         return;
     }
 

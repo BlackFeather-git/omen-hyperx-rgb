@@ -1,286 +1,244 @@
-# omen-hyperx-rgb: Modern 4-Zone RGB Controller for HP OMEN / HyperX Laptops
+# hyperx-rgb
 
-A ground-up, zero-bloat, high-performance Linux driver and native userspace controller for **HP OMEN / HyperX 4-Zone RGB Keyboards** (specifically engineered for Board ID `8EDC`, Intel Core 7 240H, and modern Blackwell/Ada chassis running Linux).
+**Native Linux Platform Driver & Userspace Controller for HP OMEN / HyperX 4-Zone RGB Keyboards**
 
----
-
-## ⚡ The Reverse-Engineering Breakthrough
-
-Older HP OMEN tools (like `hp-wmi` or OpenRGB) rely on legacy WMI commands (`0x00020008` or Subcommand 3/7) which cause EC timeouts, lock the keyboard matrix, or accidentally starve the fan controllers.
-
-Through hardware reverse-engineering of Board ID `8EDC` (BIOS `F.06`), we discovered the true universal lighting dispatch:
-* **WMI Command:** `0x00020009`
-* **Subcommand:** `11` (`0x0B` - Modern Lighting Dispatch)
-* **Target:** `0x01` (Keyboard Zone Controller)
-* **Hardware Latency:** Drops from 100ms timeouts down to **`10.8 ms instant execution`**.
-* **Zero Fan Interference:** Completely bypasses fan registers (`0x00020008`), preventing any system throttling.
+*Version 0.1.0 · Linux x86_64 · Kernel Module (C/DKMS) + Native Rust Userspace · Zero Bloat · Sub-5MB Resident*
 
 ---
 
-## 🛠️ Architecture Overview
-
-```
-[ Hardware: HP Embedded Controller (EC) ]
-                   ▲
-                   │ ACPI WMI (Subcmd 11: 10.8ms)
-                   │
-[ Kernel Driver: omen_hyperx_rgb.ko ]  <-- Registered under /sys/devices/platform/omen-hyperx-rgb/
-                   ▲
-                   │ Direct sysfs TrueColor Hex I/O (< 0.1ms)
-                   │
-┌──────────────────┴────────────────────────────────────────────────────────┐
-│                   hyperx-rgb (Rust v3.0 Native Binary: 559 KB)           │
-│                                                                           │
-│  [ Layer 0: Base Lighting ]   [ Layer 1: Zero-Lag CAVA ]  [ Layer 2: Power Events ] │
-│  • Static Palettes            • 35 FPS Unbuffered FFT     • Charger Lightning Arc  │
-│  • Animated Traveling Waves   • Dynamic Color Modulation  • Disconnect Amber Sweep │
-│  • 16.7 Million Colors        • Auto-Silence Fallback     • Low-Battery Multi-Stage│
-└───────────────────────────────────────────────────────────────────────────┘
-```
-
-* **Kernel Driver:** Lightweight C module (`omen_hyperx_rgb.c`) exposing sysfs attributes with non-root permissions via Triple-Lock architecture (`systemd-tmpfiles`, udev, systemd boot service).
-* **DKMS Autoload:** Recompiles automatically on kernel updates (`7.2.x-cachyos`, LLVM/Clang).
-* **Unified Userspace Engine:** Single native compiled Rust binary (`559 KB`), zero garbage collection, `< 1.8 MB` RAM footprint.
-* **Hardware Backlight Control:** Physical `Fn + F9` key (or `F9` with BIOS Fn-lock) toggles hardware EC PWM brightness directly (Off -> 50% -> 100%).
+> [!WARNING]
+> **HARDWARE COMPATIBILITY & SCOPE**  
+> This driver was developed, calibrated, and hardware-verified specifically on:
+> - **Machine Model:** HP HyperX OMEN Gaming Laptop 15-ga0xxx
+> - **Motherboard ID:** `8EDC` (BIOS `F.06`+)
+> - **WMI GUID:** `5FB7F034-2C63-45E9-BE91-3D44E2C707E4` (Command `0x020009`)
+> - **Platform:** Linux only (x86_64, tested on kernels 6.12.x through 7.x)
+>
+> Other HP Omen models utilizing the same HyperX 4-zone embedded controller may work, but standard OpenRGB or older `hp-wmi` implementations do not support this hardware. This driver touches **only lighting registers**—it contains zero fan, thermal, or voltage logic.
 
 ---
 
-## 🎮 Physical 4-Zone Hardware Mapping
+## 1. Overview & Architecture
 
-The keyboard consists of 4 physical illumination clusters:
+On Windows, controlling the 4-zone RGB keyboard requires the proprietary HP OMEN Gaming Hub, which consumes over 800 MB of RAM with continuous telemetry and background services. On Linux, standard tools fail to address the newer WMI protocol used on upgraded motherboards.
 
+`hyperx-rgb` provides a complete, surgical, open-source replacement operating entirely in Linux kernel and userspace:
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                        HARDWARE ARCHITECTURE                           │
+├────────────────────────────────────────────────────────────────────────┤
+│ 1. Linux Kernel Platform Driver (omen_hyperx_rgb.ko)                  │
+│       ├── Registered platform device: /sys/devices/platform/omen-hyperx-rgb│
+│       ├── Mutex-protected ACPI WMI transactions                        │
+│       ├── Atomic 4-zone commit via single sysfs write node (/zones)     │
+│       ├── ACPI Sleep/Resume hooks: restores hardware state on S3 wake  │
+│       └── Frame deduplication engine (avoids redundant WMI bus calls)  │
+│                                                                        │
+│ 2. Userspace Daemon & CLI Engine (hyperx-rgb in Rust)                  │
+│       ├── Persistent file descriptor cache (0 syscall churn at 30 FPS) │
+│       ├── Perceptual OKLCH color-space blending (no muddy gray dips)   │
+│       ├── Hot-reloading user presets via ~/.config/hyperx-rgb/presets.json│
+│       ├── Audio-reactive integration via CAVA pipe                     │
+│       └── Rootless access via udev rules for group 'wheel'             │
+└────────────────────────────────────────────────────────────────────────┘
 ```
-┌───────────┬─────────────────────────────────┬──────────────────────────────────┬────────────────────────┐
-│  Zone 0   │             Zone 1              │              Zone 2              │         Zone 3         │
-│  (wasd)   │             (left)              │             (center)             │        (right)         │
-├───────────┼─────────────────────────────────┼──────────────────────────────────┼────────────────────────┤
-│ Dedicated │ Esc – F4, ` – 5, Tab, Caps,     │ F5 – F8, 6 – 0, Y – P, H – Enter,│ F9 – F12, Arrows,      │
-│   WASD    │ Shift, Ctrl, Alt                │ Space, N – M                     │ PrtSc, Del, Numpad     │
-└───────────┴─────────────────────────────────┴──────────────────────────────────┴────────────────────────┘
-```
-
-> **Hardware Brightness:** Physical keyboard brightness is toggled via the dedicated **F9** key.
 
 ---
 
-## 🚀 User Guide & CLI Commands
+## 2. Physical Keyboard Zone Mapping
 
-### 1. Direct Color Control (24-bit TrueColor Hex)
+The keyboard is divided into four physical lighting zones across the chassis:
+
+```text
+┌──────────────┬──────────────────┬──────────────────┬──────────────┐
+│ Zone 1: LEFT │   Zone 0: WASD   │  Zone 2: CENTER  │ Zone 3: RIGHT│
+│ (Left Alpha) │ (Cluster & Keys) │  (Middle Alpha)  │  (Num/Nav)   │
+└──────────────┴──────────────────┴──────────────────┴──────────────┘
+```
+
+*Note: In sysfs and IPC frames, the array index order is strictly `[WASD, LEFT, CENTER, RIGHT]`.*
+
+---
+
+## 3. Quick Start & Installation
+
+### Prerequisites
+- Linux kernel 6.x or 7.x with `CONFIG_ACPI_WMI` enabled
+- Kernel headers matching your running kernel (`linux-headers`, `linux-cachyos-headers`, etc.)
+- Rust toolchain 1.75+ (`cargo`, `rustc`)
+- GCC or Clang/LLVM build toolchain
+
+### Single-Command Build & Install
 
 ```bash
-# Set all 4 zones in one shot (WASD, Left, Center, Right)
-hyperx-rgb E0B3FF B36BFF 6A2CFF 2B0F6B
+# Clone the repository
+git clone https://github.com/BlackFeather-git/omen-hyperx-rgb.git
+cd omen-hyperx-rgb
 
-# Set an individual zone
-hyperx-rgb wasd FF0055      # Hot pink WASD
-hyperx-rgb left 00FFFF      # Electric cyan left flank
-hyperx-rgb center 6A2CFF    # Deep violet center
-hyperx-rgb right 090820     # Dark navy numpad
+# Build kernel module and userspace CLI
+make all
 
-# Set the entire keyboard to a single solid color
-hyperx-rgb all 00FFFF       # or simply: hyperx-rgb 00FFFF
+# Install kernel module, udev rules, and CLI binary to /usr/local/bin
+sudo make install-all
 ```
 
-### 2. Built-in Static Presets
+The udev rules (`99-omen-hyperx-rgb.rules`) grant `0664` read/write permissions on the sysfs nodes to members of the `wheel` group, enabling completely rootless userspace operation.
 
-Apply any curated palette directly:
+### DKMS Automatic Kernel Rebuilds (Optional)
+
+To automatically rebuild the kernel module whenever your distribution updates the Linux kernel:
 
 ```bash
-hyperx-rgb midnight-violet  # Raven's Favorite: Lilac -> Medium Violet -> Royal -> Midnight
-hyperx-rgb neon-fuchsia     # Cyber Fuchsia & Electric Purple
-hyperx-rgb cyberpunk        # Cyan, Neon Magenta, Deep Violet, Yellow
-hyperx-rgb matrix           # Terminal Green Phosphor
-hyperx-rgb tokyo-night      # Storm Blue, Soft Purple, Soft Coral
-hyperx-rgb synthwave        # Neon Pink, Light Blue, Mint, Purple
-hyperx-rgb catppuccin       # Mocha Pastel Palette
-hyperx-rgb nord             # Arctic Blue & Frost
-hyperx-rgb dracula          # Vampire Pink, Cyan, Purple, Green
-hyperx-rgb fire             # Gold, Amber, Orange, Crimson
-hyperx-rgb ice              # White, Ice Blue, Deep Azure
-hyperx-rgb deep-ocean       # Cyan to Abyss Navy
-hyperx-rgb emerald          # Mint to Deep Forest
-hyperx-rgb blood            # Searing Crimson Fade
+sudo dkms add .
+sudo dkms build omen-hyperx-rgb/0.1.0
+sudo dkms install omen-hyperx-rgb/0.1.0
 ```
 
-### 3. Animated Presets (Smooth Background Daemons)
+---
 
+## 4. CLI Usage & Commands
+
+The `hyperx-rgb` command-line utility controls both static colors and kinematic animations:
+
+### Static Colors
 ```bash
-hyperx-rgb animate violet-wave    # Purple cascade traveling across zones 0 -> 1 -> 2 -> 3
-hyperx-rgb animate breathe-violet # Ethereal violet breathing pulse
-hyperx-rgb animate breathe-fuchsia# High-contrast fuchsia pulse
-hyperx-rgb animate cyber-wave     # Cyan <-> Pink phase-shifting wave
-hyperx-rgb animate matrix-rain    # Digital green pulse
-hyperx-rgb animate fire-pulse     # Traveling flame gradient
-hyperx-rgb animate aurora         # Ethereal mint -> cyan -> lavender wave
-hyperx-rgb animate rainbow-wave   # Continuous full-spectrum sine cascade
+# Set all zones to a single color
+hyperx-rgb set red
+hyperx-rgb set 00FFFF
 
-# Stop animation & return to static
+# Set individual zones independently (WASD, Left, Center, Right)
+hyperx-rgb set 00FFFF FF007F 8B00FF 00FF66
+
+# Turn keyboard lighting off
+hyperx-rgb off
+```
+
+### Built-in Static Presets
+```bash
+hyperx-rgb set midnight-violet
+hyperx-rgb set cyberpunk
+hyperx-rgb set matrix
+hyperx-rgb set fire
+hyperx-rgb set ice
+```
+
+### Kinematic Animations (30 FPS / 60 FPS)
+```bash
+# Start continuous wave animations
+hyperx-rgb anim violet-wave
+hyperx-rgb anim rainbow-wave
+hyperx-rgb anim matrix-rain
+hyperx-rgb anim cyber-wave
+
+# Start subtle breathing or pulse animations
+hyperx-rgb anim breathe-violet
+hyperx-rgb anim heartbeat
+hyperx-rgb anim solar-flare
+
+# Stop background animation daemon
 hyperx-rgb stop
 ```
 
----
-
-## 🎵 Zero-Lag CAVA Audio Visualizer (`hyperx-rgb cava`)
-
-The Rust engine connects directly to PipeWire via a dedicated zero-lag CAVA audio pipeline:
-
+### Hardware Status
 ```bash
-# Toggle CAVA audio reactivity ON
-hyperx-rgb cava
-
-# Turn off audio reactivity (returns to steady lighting)
-hyperx-rgb cava stop
+hyperx-rgb status
 ```
-
-### How It Works:
-* **True Real-Time Beat Sync:** Monstercat sliding and noise reduction filters are disabled (`monstercat = 0`, `noise_reduction = 0`, `gravity = 160`, `framerate = 35`). The pipe buffer drains automatically so the LEDs flash on the **exact microsecond of the beat**.
-* **Dynamic Palette Reactivity:** CAVA modulates your **currently active preset**!
-  * If you are on `midnight-violet`, the keys bounce in lilac, violet, and deep indigo.
-  * If you are on `neon-fuchsia`, the keys bounce in neon fuchsia and white.
-* **Auto-Silence Fallback:** When your music stops or you pause for $> 1.2\text{ s}$, the keys smoothly and automatically return to steady lighting.
+Outputs the active driver version, current hex color per physical zone, daemon PID, and audio visualizer state.
 
 ---
 
-## ⚡ Power Reactive Events & Battery Guard
+## 5. Custom Presets Schema
 
-The unified daemon continuously monitors power transitions:
+Users can define arbitrary static palettes and animations by creating `~/.config/hyperx-rgb/presets.json`. The engine hot-reloads this file without restarting background daemons.
 
-```bash
-# Power monitoring is enabled by default inside the daemon:
-hyperx-rgb monitor on
-hyperx-rgb monitor off
-```
-
-1. **Charger Connected (⚡ AC In):**
-   * High-voltage electric arc surges through WASD (`#FFFFFF`) $\rightarrow$ sweeps liquid cyan plasma across Left, Center, and Right clusters $\rightarrow$ double arc pop $\rightarrow$ smoothly restores active lighting.
-2. **Charger Disconnected (🔋 AC Out):**
-   * Amber/orange energy ripple sweeps backward ($3 \rightarrow 2 \rightarrow 1 \rightarrow 0$) $\rightarrow$ fades $\rightarrow$ smoothly restores active lighting.
-3. **Multi-Stage Low Battery Guard (When on Battery):**
-   * **$\le 25\%$:** Warning Light Yellow (`#FFF176`).
-   * **$\le 20\%$:** Smooth transition to Soft Light Red (`#EF9A9A`).
-   * **$\le 15\%$:** Vibrant Pulsing Emergency Red (`#F44336` $\leftrightarrow$ `#330000`).
-   * **$\le 10\%$:** Solid High-Contrast Critical Red (`#FF0000`).
-   * *Plugging in the charger immediately clears the warning and restores your aesthetic colors.*
-
----
-
-## 🌙 Boot & Sleep Persistence (Zero-Delay)
-
-Unlike Windows (which flashes default rainbow for 10 seconds on wake while waiting for bloatware), this system features instant hardware persistence:
-
-* **Cold Boot / Reboot:**
-  * Enabled via `/etc/systemd/system/hyperx-rgb-boot.service`.
-  * As soon as systemd loads kernel modules, your active preset (`midnight-violet`) is restored before the login screen appears.
-* **Sleep / Suspend:**
-  * Controlled by `/usr/lib/systemd/system-sleep/hyperx-rgb`.
-  * **Screen closes:** Instant LED blackout in `0.01 ms`.
-  * **Screen opens:** Instant hardware restore `< 1 ms` before the LCD backlight turns on.
-
----
-
-## 🎨 How to Add Your Own Custom Presets
-
-You can add custom color palettes in two ways:
-
-### Method A: Quick JSON Presets (Zero Compilation Needed)
-
-Open or edit `~/.config/hyperx-rgb/presets.json` in your favorite editor:
+A starter template is provided in [`presets.json`](presets.json):
 
 ```json
 {
-  "my-synthwave": [
-    "FF71CE",
-    "01CDFE",
-    "05FFA1",
-    "B967FF"
+  // Example: Custom 4-Zone Static Palette [WASD, Left, Center, Right]
+  "custom-neon": [
+    "00FFFF",
+    "FF007F",
+    "8B00FF",
+    "00FF66"
   ],
-  "cyber-amber": [
-    "FFFFFF",
-    "FFCC00",
-    "FF6600",
-    "220000"
-  ]
+
+  // Example: Continuous Wave Animation in Perceptual OKLCH Space
+  "ocean-breeze": {
+    "type": "wave",
+    "colors": [
+      "001F3F",
+      "0074D9",
+      "7FDBFF",
+      "39CCCC",
+      "0074D9",
+      "001F3F"
+    ],
+    "speed": 0.04,
+    "direction": "ltr",
+    "curve": "sine",
+    "color_space": "oklch",
+    "floor": 0.08
+  },
+
+  // Example: Keyframed Sequence Animation
+  "amber-pulse": {
+    "type": "sequence",
+    "speed": 0.05,
+    "curve": "sine",
+    "color_space": "oklch",
+    "keyframes": [
+      { "at": 0.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" },
+      { "at": 0.50, "zones": ["FF9E00", "FF6B00", "FFB703", "FF9E00"], "ease": "spring" },
+      { "at": 1.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" }
+    ]
+  }
 }
 ```
 
-Or dial in the colors live and save directly from the terminal:
+---
+
+## 6. Architecture & System Contracts (For Contributors & AI Agents)
+
+When submitting patches or modifying the codebase, adhere strictly to these invariants:
+
+1. **Isolation Invariant:**  
+   Never issue WMI queries outside command `0x020009` (HPWMI_FOURZONE). Fan speed registers, thermal tables, and power profiles on modern Omen motherboards are handled by separate EC paths and must not be touched.
+
+2. **ACPI Power Management Contract:**  
+   The platform driver pairs `omen_rgb_resume()` directly into `dev_pm_ops`. On system wake from S3/S4 sleep states, the kernel driver automatically re-commits the cached hardware zone state to the EC before userspace resumes.
+
+3. **Atomic Sysfs Node:**  
+   Writes to `/sys/devices/platform/omen-hyperx-rgb/zones` must format all 4 zones into a single string (`HEX0 HEX1 HEX2 HEX3`). This issues a single WMI transaction rather than four separate calls, preventing bus contention and tearing.
+
+4. **Perceptual Color Space (OKLCH):**  
+   The Rust userspace animation engine utilizes cylindrical OKLCH with achromatic hue locking for color transitions. Standard sRGB linear interpolation causes severe luminance dips (muddy gray/brown intermediate frames) on keyboard LEDs.
+
+5. **Memory & Syscall Budget:**  
+   The userspace binary maintains an open file descriptor to the sysfs node and rewinds via `seek(Start(0))` rather than executing `open()` and `close()` on each frame. Allocations inside the 30 FPS render loop must remain bounded to zero heap allocations.
+
+---
+
+## 7. Automated Testing
+
+Verify the complete userspace test suite (43 unit tests covering OKLCH math, IPC protocols, and hardware pacing):
+
 ```bash
-hyperx-rgb FF71CE 01CDFE 05FFA1 B967FF
-hyperx-rgb save my-synthwave
+cargo test
 ```
 
-Your preset is immediately available:
+Check code formatting and strict linter rules:
+
 ```bash
-hyperx-rgb my-synthwave
+cargo clippy --all-targets -- -D warnings
 ```
 
 ---
 
-### Method B: Baking Presets Directly into the Rust Source
+## 8. License & Disclaimers
 
-To bake your custom palettes directly into the compiled binary:
+- **Kernel Module (`omen_hyperx_rgb.c`):** Licensed under the **GNU General Public License v2.0 (GPL-2.0)**.
+- **Userspace Daemon & CLI (`src/`):** Licensed under the **MIT License**.
 
-1. Open [`src/presets.rs`](src/presets.rs).
-2. Locate the `BUILTIN_STATIC` table and append your palette:
-   ```rust
-   ("my-custom-theme", PresetColors {
-       wasd: "FF007F",
-       left: "7000FF",
-       center: "00F5D4",
-       right: "0B091A",
-   }),
-   ```
-3. Recompile and install in one command:
-   ```bash
-   make install
-   ```
-
----
-
-## 📦 Developer Guide: Building from Source
-
-### Prerequisites (Arch / CachyOS)
-```bash
-sudo pacman -S base-devel rust cargo clang linux-cachyos-headers dkms cava
-```
-
-### Build Commands
-```bash
-# Build kernel module only
-make
-
-# Build optimized release CLI (526 KB)
-make cli
-
-# Install kernel module + binary to /usr/local/bin/hyperx-rgb
-sudo make install
-```
-
-### Git Repository Layout
-```
-omen-hyperx-rgb/
-├── Cargo.toml               # Rust package configuration
-├── Makefile                 # Driver & CLI build targets
-├── dkms.conf                # DKMS automated kernel hook
-├── 99-omen-hyperx-rgb.rules # Udev non-root permissions
-├── omen_hyperx_rgb.c        # Low-level WMI Subcmd 11 Linux kernel driver
-├── legacy/
-│   └── hyperx-rgb.py          # Preserved legacy Python prototype
-└── src/
-    ├── main.rs              # CLI command router & argument parser
-    ├── hw.rs                # Direct sysfs TrueColor file I/O
-    ├── color.rs             # 24-bit TrueColor math & ANSI block renderer
-    ├── state.rs             # Persistent dynamic JSON state supervisor
-    ├── cava.rs              # Zero-lag non-blocking CAVA pipe reader
-    ├── power.rs             # Multi-source AC detection & lightning animations
-    ├── anim.rs              # Stateless mathematical wave & breathing samplers
-    ├── daemon.rs            # Single unified dynamic background daemon
-    └── presets.rs           # Curated static & animated palette definitions
-```
-
----
-
-## 📜 License & Credits
-
-* Reverse-engineered and developed by **Raven & Antigravity**.
-* Developed for the Linux hardware community. Free and open for non-commercial modification under GPL-2.0.
+*Disclaimer: This project is an independent open-source hardware driver. It is not affiliated with, sponsored by, or endorsed by HP Inc. or HyperX.*

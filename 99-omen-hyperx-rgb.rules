@@ -1,1 +1,5 @@
-ACTION=="add", SUBSYSTEM=="platform", DRIVERS=="omen-hyperx-rgb", RUN+="/bin/sh -c \"chgrp wheel /sys/devices/platform/omen-hyperx-rgb/* && chmod 0664 /sys/devices/platform/omen-hyperx-rgb/*\""
+# SPDX-License-Identifier: GPL-2.0
+# OMEN HyperX 4-Zone RGB — Rootless Sysfs Access for 'wheel' Group
+
+ACTION=="add|bind|change", SUBSYSTEM=="platform", KERNEL=="omen-hyperx-rgb", \
+  RUN+="/bin/sh -c 'for i in 1 2 3 4 5; do [ -e /sys%p/zones ] && break; sleep 0.02; done; chmod 0664 /sys%p/zones /sys%p/all /sys%p/brightness /sys%p/zone0 /sys%p/zone1 /sys%p/zone2 /sys%p/zone3 /sys%p/wasd /sys%p/left /sys%p/center /sys%p/right /sys%p/raw_cmd 2>/dev/null; chgrp wheel /sys%p/zones /sys%p/all /sys%p/brightness /sys%p/zone0 /sys%p/zone1 /sys%p/zone2 /sys%p/zone3 /sys%p/wasd /sys%p/left /sys%p/center /sys%p/right /sys%p/raw_cmd 2>/dev/null || true'"
