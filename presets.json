@@ -1,10 +1,88 @@
 {
   // =========================================================================
-  // HP OMEN / HyperX 4-Zone RGB - User Presets Template
-  // File location: ~/.config/hyperx-rgb/presets.json
+  // HP OMEN / HyperX 4-Zone RGB — Custom Presets & Kinematics Engine Schema
+  // Configuration File Path: ~/.config/hyperx-rgb/presets.json
   //
-  // Physical Keyboard Zone Layout:
-  //   [Zone 0: WASD, Zone 1: Left, Zone 2: Center, Zone 3: Right]
+  // Evaluated live with hot-reloading by the hyperx-rgb daemon.
+  // Comments (//) are fully supported and stripped at parse time.
+  // =========================================================================
+  //
+  // 1. PHYSICAL ZONE GEOMETRY & SPATIAL X COORDINATES:
+  // -------------------------------------------------------------------------
+  // The keyboard has 4 physical lighting zones mapped along the horizontal X axis:
+  //
+  //   [ Zone 1: LEFT ]   [ Zone 0: WASD ]   [ Zone 2: CENTER ]   [ Zone 3: RIGHT ]
+  //   X = 0.10           X = 0.18           X = 0.52             X = 0.85
+  //
+  // Notice WASD (Zone 0) is physically nested inside the Left cluster (Zone 1).
+  // The engine uses these exact normalized spatial offsets [0.18, 0.10, 0.52, 0.85]
+  // to calculate true wave propagation, ripples, and physics-based delays.
+  //
+  // When specifying 4-zone arrays, the index order is strictly:
+  //   index 0: WASD
+  //   index 1: LEFT
+  //   index 2: CENTER
+  //   index 3: RIGHT
+  //
+  // -------------------------------------------------------------------------
+  // 2. MATHEMATICAL COLOR SPACES:
+  // -------------------------------------------------------------------------
+  // "color_space": "oklch" (Recommended) vs "srgb"
+  //
+  // - sRGB linear interpolation causes severe luminance dips ("muddy gray/brown"
+  //   dead spots) when blending complementary colors (e.g. Blue <-> Orange).
+  // - OKLCH (Oklab Lightness-Chroma-Hue) evaluates color in cylindrical perceptual
+  //   space with achromatic hue locking. Transitions maintain uniform perceptual
+  //   luminance and preserve vibrant chroma across the entire 360-degree spectrum.
+  //
+  // -------------------------------------------------------------------------
+  // 3. KINEMATIC EASING CURVES & FORMULAS:
+  // -------------------------------------------------------------------------
+  // "curve" / "ease":
+  //   - "sine"   : Harmonic oscillation -> (1 - cos(pi * t)) / 2
+  //   - "cubic"  : Smooth acceleration/deceleration -> 3*t^2 - 2*t^3
+  //   - "steep"  : High-contrast aggressive crests -> t^4 or sharp exponential
+  //   - "spring" : Damped harmonic overshoot -> simulates physical spring rebound
+  //
+  // -------------------------------------------------------------------------
+  // 4. ANIMATION TYPES & PARAMETERS:
+  // -------------------------------------------------------------------------
+  //
+  // A. STATIC PALETTES:
+  //    "preset-name": ["HEX_WASD", "HEX_LEFT", "HEX_CENTER", "HEX_RIGHT"]
+  //
+  // B. WAVE ANIMATIONS:
+  //    "type": "wave"
+  //    "colors": ["HEX1", "HEX2", ... "HEXn"]  (Arbitrary N-color cyclic palette)
+  //    "speed": 0.01 to 0.10                   (Lower = slower, higher = faster)
+  //    "direction": "ltr" | "rtl"              (Left-to-Right or Right-to-Left)
+  //    "curve": "sine" | "cubic" | "steep"     (Spatial wave distribution)
+  //    "color_space": "oklch" | "srgb"         (Perceptual color space)
+  //    "floor": 0.00 to 0.20                   (Anti-cutoff minimum LED luminance)
+  //    "secondary": {                          (Optional counter-moving wave overlay)
+  //        "colors": ["HEX1", ...],
+  //        "speed_multiplier": 0.5 to 2.0,
+  //        "opacity": 0.1 to 0.9,
+  //        "direction": "rtl" | "ltr",
+  //        "curve": "sine"
+  //    }
+  //
+  // C. KEYFRAMED SEQUENCES:
+  //    "type": "sequence"
+  //    "speed": 0.01 to 0.10
+  //    "curve": "sine" | "spring" | "cubic"
+  //    "color_space": "oklch"
+  //    "keyframes": [
+  //        { "at": 0.00, "zones": ["W", "L", "C", "R"], "ease": "sine" },
+  //        { "at": 0.50, "zones": ["W", "L", "C", "R"], "ease": "spring" },
+  //        { "at": 1.00, "zones": ["W", "L", "C", "R"], "ease": "sine" }
+  //    ]
+  //
+  // D. RESPIRATION / BREATHE:
+  //    "type": "breathe"
+  //    "colors": ["HEX_PEAK_1", "HEX_VALLEY_1", ...]
+  //    "speed": 0.02 to 0.08
+  //    "floor": 0.06 (Prevents abrupt LED shutoff at the bottom of the cycle)
   // =========================================================================
 
   // Example 1: Static 4-Zone Color Palette (Hex RRGGBB)
@@ -15,7 +93,7 @@
     "00FF66"  // Right: Mint Green
   ],
 
-  // Example 2: Continuous Perceptual Wave Animation
+  // Example 2: Continuous Perceptual Wave Animation in OKLCH
   "ocean-breeze": {
     "type": "wave",
     "colors": [
@@ -33,16 +111,55 @@
     "floor": 0.08
   },
 
-  // Example 3: Keyframed Sequence Animation
+  // Example 3: Dual-Stack Counter-Moving Wave Animation
+  "dual-aurora": {
+    "type": "wave",
+    "colors": [
+      "050817",
+      "101C4A",
+      "254FA8",
+      "6E63D9",
+      "C5B7FF",
+      "6E63D9",
+      "254FA8",
+      "050817"
+    ],
+    "speed": 0.035,
+    "direction": "ltr",
+    "curve": "cubic",
+    "color_space": "oklch",
+    "floor": 0.06,
+    "secondary": {
+      "colors": [
+        "120829",
+        "3D176E",
+        "A64DFF"
+      ],
+      "speed_multiplier": 0.5,
+      "opacity": 0.35,
+      "direction": "rtl",
+      "curve": "sine"
+    }
+  },
+
+  // Example 4: Keyframed Sequence with Spring Physics
   "amber-pulse": {
     "type": "sequence",
     "speed": 0.05,
-    "curve": "sine",
+    "curve": "spring",
     "color_space": "oklch",
     "keyframes": [
       { "at": 0.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" },
       { "at": 0.50, "zones": ["FF9E00", "FF6B00", "FFB703", "FF9E00"], "ease": "spring" },
       { "at": 1.00, "zones": ["1A0A00", "331400", "4D1F00", "1A0A00"], "ease": "sine" }
     ]
+  },
+
+  // Example 5: Respiration / Breathing Cycle
+  "violet-breathe": {
+    "type": "breathe",
+    "colors": ["CDB8FF", "0D061E"],
+    "speed": 0.035,
+    "floor": 0.06
   }
 }
