@@ -503,10 +503,16 @@ static ssize_t raw_cmd_store(struct device *dev, struct device_attribute *attr,
 			insize = (i < 4) ? 4 : i;
 	}
 
-	if (subcmd == 3 || subcmd == 5 || subcmd == 7 || subcmd == 9) {
+	/* Subcmd 5 (backlight byte) needs a 4-byte output: with outsize 0 the
+	 * WMI method dispatches as void and the firmware ignores the write. */
+	if (subcmd == 3 || subcmd == 7 || subcmd == 9) {
 		outsize = 0;
 		if (insize < 4)
-			insize = (subcmd == 3 || subcmd == 7 || subcmd == 9) ? 128 : 4;
+			insize = 128;
+	} else if (subcmd == 5) {
+		outsize = 4;
+		if (insize < 4)
+			insize = 4;
 	} else if (subcmd == 2 || subcmd == 6 || subcmd == 8) {
 		outsize = 128;
 		if (insize < outsize)
